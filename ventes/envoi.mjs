@@ -1,0 +1,156 @@
+// Envoie des ventes au site « Ventes » d'Umami (stats.vllvapps.fr), sans doublon.
+// /api/send ne dédoublonne pas : un journal local par source garde l'identifiant de chaque envoi.
+//
+// Usage :
+//   node ventes/envoi.mjs assets <ventes.csv>   ventes d'assets (fichier du relevé Asset Company)
+//
+// Vente : { id, date: "AAAA-MM-JJ", nom, chemin, montant (nombre, ou null = sans revenu), devise, details: {…} }
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+export const SITE_VENTES = "4c4e48f6-28a1-4065-93d1-226302899766";
+const ADRESSE = "https://stats.vllvapps.fr/api/send";
+const HOTE = "ventes.vllvapps.fr";
+// Umami écarte les robots : on se présente comme un navigateur ordinaire.
+const NAVIGATEUR = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
+export const dossierDonnees = join(dirname(fileURLToPath(import.meta.url)), "donnees");
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+function decouper(ligne) {
+  const cases = [];
+  let cur = "";
+  let guillemets = false;
+  for (let i = 0; i < ligne.length; i++) {
+    const c = ligne[i];
+    if (guillemets) {
+      if (c === '"' && ligne[i + 1] === '"') { cur += '"'; i++; }
+      else if (c === '"') guillemets = false;
+      else cur += c;
+    } else if (c === '"') guillemets = true;
+    else if (c === ",") { cases.push(cur); cur = ""; }
+    else cur += c;
+  }
+  cases.push(cur);
+  return cases;
+}
+
+const montantLu = (texte) => (String(texte ?? "").trim() === "" ? NaN : Number(texte));
+const centimes = (n) => Math.round(n * 100);
+
+// Les lignes Fab sont refaites à chaque relevé et leur découpage peut changer : on ne se fie
+// qu'au total par jour, site et pack. L'identifiant porte ce total (« @centimes#nombre ») et
+// seul l'écart avec le dernier total envoyé part. Un total en baisse (remboursement) n'envoie rien.
+export function ventesAssets(texte, dejaEnvoyes = []) {
+  const lignes = texte.replace(/^﻿/, "").split(/\r?\n/).filter((l) => l.trim() !== "");
+  if (lignes.length < 2) return [];
+  const entete = decouper(lignes[0]);
+  const groupes = new Map();
+  for (const l of lignes.slice(1)) {
+    const cases = decouper(l);
+    const r = Object.fromEntries(entete.map((nom, i) => [nom, cases[i] ?? ""]));
+    const cle = `asset:${r.date}:${r.site}:${r.pack}`;
+    const g = groupes.get(cle) ?? { date: r.date, site: r.site, pack: r.pack, part: 0, prix: 0, nombre: 0 };
+    g.part += montantLu(r.part_usd);
+    g.prix += montantLu(r.prix_usd);
+    g.nombre += 1;
+    groupes.set(cle, g);
+  }
+  const envoye = new Map();
+  for (const id of dejaEnvoyes) {
+    const m = /^(asset:.+)@(-?\d+)#(\d+)$/.exec(id);
+    if (!m) continue;
+    const avant = envoye.get(m[1]);
+    if (!avant || Number(m[2]) > avant.centimes) envoye.set(m[1], { centimes: Number(m[2]), nombre: Number(m[3]) });
+  }
+  return [...groupes].flatMap(([cle, g]) => {
+    const avant = envoye.get(cle) ?? { centimes: 0, nombre: 0 };
+    const total = Number.isFinite(g.part) ? centimes(g.part) : NaN;
+    // Hors Fab (lignes refaites à chaque relevé), une vente de plus à 0 $ compte aussi.
+    const plusDeVentes = g.site !== "Fab" && g.nombre > avant.nombre;
+    if (Number.isFinite(total) && total <= avant.centimes && !plusDeVentes) return [];
+    return [{
+      id: `${cle}@${total}#${g.nombre}`,
+      date: g.date,
+      nom: "vente-asset",
+      chemin: `/assets/${g.site.toLowerCase().replace(/[^a-z]/g, "")}`,
+      montant: Math.max(total - avant.centimes, 0) / 100,
+      devise: "USD",
+      details: { pack: g.pack, site: g.site, ventes: Math.max(g.nombre - avant.nombre, 0), prix: Math.round(g.prix * 100) / 100 },
+    }];
+  });
+}
+
+export function invalide(vente) {
+  const lue = DATE.test(vente.date ?? "") ? new Date(`${vente.date}T00:00:00Z`) : null;
+  if (!lue || Number.isNaN(lue.getTime()) || lue.toISOString().slice(0, 10) !== vente.date) return `date illisible (${vente.date})`;
+  if (vente.montant !== null && !Number.isFinite(vente.montant)) return `montant illisible (${vente.montant})`;
+  return null;
+}
+
+export function charge(vente, site) {
+  const [a, m, j] = vente.date.split("-").map(Number);
+  return {
+    type: "event",
+    payload: {
+      website: site,
+      hostname: HOTE,
+      url: vente.chemin,
+      name: vente.nom,
+      language: "fr-FR",
+      screen: "1920x1080",
+      timestamp: Date.UTC(a, m - 1, j, 12) / 1000,
+      data: vente.montant === null ? { ...vente.details } : { ...vente.details, revenue: vente.montant, currency: vente.devise },
+    },
+  };
+}
+
+export function lireJournal(chemin) {
+  return existsSync(chemin) ? JSON.parse(readFileSync(chemin, "utf8")) : [];
+}
+
+function ecrireJournal(chemin, ids) {
+  mkdirSync(dirname(chemin), { recursive: true });
+  const provisoire = `${chemin}.tmp`;
+  writeFileSync(provisoire, JSON.stringify(ids, null, 1));
+  renameSync(provisoire, chemin);
+}
+
+// Une vente illisible n'est ni envoyée ni notée : elle repartira quand le relevé sera corrigé.
+export async function envoyer(ventes, { journal, site = SITE_VENTES, adresse = ADRESSE, fetch = globalThis.fetch }) {
+  const deja = lireJournal(journal);
+  ecrireJournal(journal, deja);
+  const connus = new Set(deja);
+  const nouvelles = ventes.filter((v) => !connus.has(v.id));
+  const valides = [];
+  let ecartees = 0;
+  for (const v of nouvelles) {
+    const raison = invalide(v);
+    if (raison) { ecartees++; console.error(`Vente écartée ${v.id} : ${raison}`); }
+    else valides.push(v);
+  }
+  for (const v of valides) {
+    const rep = await fetch(adresse, {
+      method: "POST",
+      headers: { "content-type": "application/json", "user-agent": NAVIGATEUR },
+      body: JSON.stringify(charge(v, site)),
+    });
+    if (!rep.ok) throw new Error(`Umami a refusé ${v.id} : ${rep.status} ${await rep.text()}`);
+    const corps = await rep.json();
+    if (corps.beep) throw new Error(`Umami a pris l'envoi de ${v.id} pour un robot`);
+    connus.add(v.id);
+    ecrireJournal(journal, [...connus]);
+  }
+  return { envoyees: valides.length, deja: ventes.length - nouvelles.length, ecartees };
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  const [mode, fichier] = process.argv.slice(2);
+  if (mode !== "assets" || !fichier) {
+    console.error("Usage : node ventes/envoi.mjs assets <ventes.csv>");
+    process.exit(2);
+  }
+  const journal = join(dossierDonnees, "envoyes-assets.json");
+  const ventes = ventesAssets(readFileSync(fichier, "utf8"), lireJournal(journal));
+  console.log(JSON.stringify(await envoyer(ventes, { journal })));
+}

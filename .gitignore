@@ -65,3 +65,6 @@ yarn-error.log*
 /soc2.md
 .vercel
 .env*
+
+# Journal des ventes déjà envoyées à Umami (privé)
+ventes/donnees/
