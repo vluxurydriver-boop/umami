@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ventesAssets, charge, envoyer, invalide } from "./envoi.mjs";
@@ -97,4 +97,40 @@ test("une réponse « robot » compte comme un échec", async () => {
   const journal = join(dossier(), "envoyes.json");
   const fetchFaux = async () => ({ ok: true, json: async () => ({ beep: "boop" }) });
   await assert.rejects(envoyer([vente("a")], { journal, site: SITE, adresse: "https://s/api/send", fetch: fetchFaux }), /robot/);
+});
+
+test("deux envois lancés en même temps ne postent chaque vente qu'une fois", async () => {
+  const journal = join(dossier(), "envoyes.json");
+  const appels = [];
+  const fetchLent = async (url, init) => {
+    appels.push(JSON.parse(init.body).payload.data);
+    await new Promise((fin) => setTimeout(fin, 50));
+    return { ok: true, json: async () => ({ cache: "t" }) };
+  };
+  const options = { journal, site: SITE, adresse: "https://s/api/send", fetch: fetchLent };
+  await Promise.all([envoyer([vente("a"), vente("b")], options), envoyer([vente("a"), vente("b")], options)]);
+  assert.equal(appels.length, 2);
+  assert.deepEqual(JSON.parse(readFileSync(journal, "utf8")).sort(), ["a", "b"]);
+  assert.equal(existsSync(`${journal}.verrou`), false);
+});
+
+test("un verrou abandonné depuis plus de 10 minutes est repris", async () => {
+  const journal = join(dossier(), "envoyes.json");
+  writeFileSync(`${journal}.verrou`, "");
+  const vieux = new Date(Date.now() - 11 * 60 * 1000);
+  utimesSync(`${journal}.verrou`, vieux, vieux);
+  const fetchFaux = async () => ({ ok: true, json: async () => ({ cache: "t" }) });
+  const bilan = await envoyer([vente("a")], { journal, site: SITE, adresse: "https://s/api/send", fetch: fetchFaux });
+  assert.equal(bilan.envoyees, 1);
+});
+
+test("chaque envoi porte un délai maximal", async () => {
+  const journal = join(dossier(), "envoyes.json");
+  let signal = null;
+  const fetchFaux = async (url, init) => {
+    signal = init.signal;
+    return { ok: true, json: async () => ({ cache: "t" }) };
+  };
+  await envoyer([vente("a")], { journal, site: SITE, adresse: "https://s/api/send", fetch: fetchFaux });
+  assert.ok(signal instanceof AbortSignal);
 });

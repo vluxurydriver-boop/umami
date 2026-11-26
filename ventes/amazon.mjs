@@ -10,7 +10,7 @@
 // Amazon corrige ses chiffres 1 à 2 jours : seuls les jours d'avant-hier et plus anciens partent.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { lanceDirectement } from "./lance_directement.mjs";
 import { dossierDonnees, envoyer } from "./envoi.mjs";
 
 const DELAI_JOURS = 2;
@@ -74,7 +74,7 @@ export function ventesAmazon(releve) {
   return [...jours, ...codes];
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+if (lanceDirectement(import.meta.url)) {
   const releve = JSON.parse(readFileSync(process.argv[2], "utf8"));
   console.log(JSON.stringify(await envoyer(ventesAmazon(releve), { journal: join(dossierDonnees, "envoyes-amazon.json") })));
 }

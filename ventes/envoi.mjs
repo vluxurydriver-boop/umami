@@ -5,9 +5,10 @@
 //   node ventes/envoi.mjs assets <ventes.csv>   ventes d'assets (fichier du relevé Asset Company)
 //
 // Vente : { id, date: "AAAA-MM-JJ", nom, chemin, montant (nombre, ou null = sans revenu), devise, details: {…} }
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
+import { lanceDirectement } from "./lance_directement.mjs";
 
 export const SITE_VENTES = "4c4e48f6-28a1-4065-93d1-226302899766";
 const ADRESSE = "https://stats.vllvapps.fr/api/send";
@@ -116,8 +117,45 @@ function ecrireJournal(chemin, ids) {
   renameSync(provisoire, chemin);
 }
 
+const VERROU_ABANDONNE_MS = 10 * 60 * 1000;
+const ATTENTE_VERROU_MS = 2 * 60 * 1000;
+const PAS_ATTENTE_MS = 25;
+// Un envoi ne dure jamais plus que la durée au-delà de laquelle un verrou passe pour abandonné.
+const DELAI_ENVOI_MS = 30 * 1000;
+
+// Un seul envoi à la fois par journal : deux relevés lancés ensemble (tâche du matin rattrapée,
+// relevé à la main) liraient le même journal et posteraient deux fois les mêmes ventes.
+async function avecVerrou(journal, action) {
+  const verrou = `${journal}.verrou`;
+  mkdirSync(dirname(verrou), { recursive: true });
+  const limite = Date.now() + ATTENTE_VERROU_MS;
+  for (;;) {
+    try {
+      closeSync(openSync(verrou, "wx"));
+      break;
+    } catch (e) {
+      // EPERM : sous Windows, verrou en cours de suppression par l’autre envoi.
+      if (e.code !== "EEXIST" && e.code !== "EPERM") throw e;
+      const etat = statSync(verrou, { throwIfNoEntry: false });
+      const age = etat ? Date.now() - etat.mtimeMs : 0;
+      if (age > VERROU_ABANDONNE_MS) rmSync(verrou, { force: true });
+      else if (Date.now() > limite) throw new Error(`Envoi déjà en cours (${verrou}) : réessayer plus tard.`);
+      else await new Promise((fin) => setTimeout(fin, PAS_ATTENTE_MS));
+    }
+  }
+  try {
+    return await action();
+  } finally {
+    rmSync(verrou, { force: true });
+  }
+}
+
 // Une vente illisible n'est ni envoyée ni notée : elle repartira quand le relevé sera corrigé.
-export async function envoyer(ventes, { journal, site = SITE_VENTES, adresse = ADRESSE, fetch = globalThis.fetch }) {
+export function envoyer(ventes, options) {
+  return avecVerrou(options.journal, () => envoyerSansVerrou(ventes, options));
+}
+
+async function envoyerSansVerrou(ventes, { journal, site = SITE_VENTES, adresse = ADRESSE, fetch = globalThis.fetch }) {
   const deja = lireJournal(journal);
   ecrireJournal(journal, deja);
   const connus = new Set(deja);
@@ -132,6 +170,7 @@ export async function envoyer(ventes, { journal, site = SITE_VENTES, adresse = A
   for (const v of valides) {
     const rep = await fetch(adresse, {
       method: "POST",
+      signal: AbortSignal.timeout(DELAI_ENVOI_MS),
       headers: { "content-type": "application/json", "user-agent": NAVIGATEUR },
       body: JSON.stringify(charge(v, site)),
     });
@@ -144,7 +183,7 @@ export async function envoyer(ventes, { journal, site = SITE_VENTES, adresse = A
   return { envoyees: valides.length, deja: ventes.length - nouvelles.length, ecartees };
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+if (lanceDirectement(import.meta.url)) {
   const [mode, fichier] = process.argv.slice(2);
   if (mode !== "assets" || !fichier) {
     console.error("Usage : node ventes/envoi.mjs assets <ventes.csv>");
