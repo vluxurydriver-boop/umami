@@ -1,5 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "installCommand": "npx --yes pnpm@12.3.4 install --frozen-lockfile",
+  "buildCommand": "[ -f .gitignore ] || printf 'node_modules\\n.next\\n' > .gitignore; npx --yes pnpm@12.3.4 run build",
   "regions": ["fra1"]
 }
