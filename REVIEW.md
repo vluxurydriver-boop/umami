@@ -28,3 +28,10 @@ Copie d'Umami (stats.vllvapps.fr) pour les sites de VLLV Apps. Le code d'Umami l
 ## À ignorer
 
 - Tout le code d'Umami hors `ventes/`, `REVIEW.md`, `.gitignore`.
+
+## Départ des relevés (`ventes/depart.mjs`)
+
+- Bug : Claude appelé alors que le relevé du jour existe, ou plus de 3 fois par jour.
+- Bug : un lanceur qui s'arrête sur une erreur sans prévenir. Les tâches passent par `conhost --headless`, qui rend toujours 0 : le code affiché par Windows ne prouve rien.
+- Bug : un test qui dépend de l'heure du PC (les relevés ne partent qu'entre 6 h et 23 h).
+- Limite connue : un envoi d'assets raté n'est retenté qu'au relevé réussi suivant. Amazon renvoie seul, sans appeler Claude, tant que son dernier relevé est là.
