@@ -1,0 +1,151 @@
+// Veilleur des relevés automatiques (tâche Windows « Veilleur releves », 20 h, après le dernier essai de 18 h 55).
+// Vérifie que les 3 relevés du jour ont réussi, puis prévient Sentry (projet « releves », surveillance « releves-du-jour ») :
+// - tout est là : check-in « ok » ;
+// - un relevé manque : check-in « error » + une erreur Sentry qui nomme les relevés manquants (e-mail) ;
+// - le veilleur ne passe pas (PC éteint, tâche cassée) : Sentry alerte seul, faute de check-in.
+// Adresse d'envoi Sentry (DSN) : ventes/donnees/sentry-dsn.txt, hors git (dépôt public).
+// Usage : node ventes/veilleur.mjs [--essai]   (--essai : affiche le bilan sans rien envoyer)
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { jourParis } from "./depart.mjs";
+import { lanceDirectement } from "./lance_directement.mjs";
+
+const ICI = dirname(fileURLToPath(import.meta.url));
+const RELEVE_AMAZON = join(ICI, "donnees", "releve-amazon.json");
+const RELEVE_VENTES = "D:/Projets/150_nouveaux_modeles_3D_V1/_travail/ventes/releve.json";
+const DEPOT_SOLUCE = "D:/Projets/gta-inside-site";
+const MARQUE_SOLUCE = "soluce du jour (automatique)";
+const FICHIER_DSN = join(ICI, "donnees", "sentry-dsn.txt");
+const SURVEILLANCE = "releves-du-jour";
+// Même horaire que la tâche Windows ; 60 min de marge avant que Sentry crie « manqué ».
+const REGLAGE_SURVEILLANCE = {
+  schedule: { type: "crontab", value: "0 20 * * *" },
+  timezone: "Europe/Paris",
+  checkin_margin: 60,
+  max_runtime: 10,
+  failure_issue_threshold: 1,
+  recovery_threshold: 1,
+};
+
+/** Liste les relevés du jour qui manquent. `commitsSoluce` : [{ date: ISO, sujet }]. */
+export function relevesManquants({ maintenant, dateAmazon, dateVentes, commitsSoluce }) {
+  const jour = jourParis(maintenant);
+  const manquants = [];
+  if (dateAmazon !== jour) manquants.push("Amazon Partenaires");
+  if (dateVentes !== jour) manquants.push("ventes Asset Company");
+  const soluce = commitsSoluce.some(
+    ({ date, sujet }) => sujet.includes(MARQUE_SOLUCE) && jourParis(new Date(date)) === jour,
+  );
+  if (!soluce) manquants.push("soluce GTA du jour");
+  return manquants;
+}
+
+/** « https://CLE@HOTE/PROJET » → morceaux utiles ; refuse toute autre forme. */
+export function lireDsn(texte) {
+  const correspondance = /^https:\/\/([0-9a-f]+)@([a-z0-9.-]+)\/(\d+)$/.exec(texte.trim());
+  if (!correspondance) throw new Error("DSN Sentry illisible (attendu : https://CLE@HOTE/PROJET)");
+  const [, cle, hote, projet] = correspondance;
+  return { cle, hote, projet, texte: texte.trim() };
+}
+
+/** Un fichier absent ou abîmé compte comme un relevé manquant, jamais comme une panne du veilleur. */
+function dateDuReleve(chemin) {
+  try {
+    return JSON.parse(readFileSync(chemin, "utf8")).date ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Sortie de `git log --format=%aI%x09%s` → [{ date, sujet }] ; un sujet peut contenir une tabulation. */
+export function lireCommits(sortie) {
+  return sortie
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .map((ligne) => {
+      const [date, ...reste] = ligne.split("\t");
+      return { date, sujet: reste.join("\t") };
+    });
+}
+
+function commitsRecents() {
+  try {
+    return lireCommits(execFileSync("git", ["-C", DEPOT_SOLUCE, "log", "-n", "30", "--format=%aI%x09%s"], { encoding: "utf8" }));
+  } catch {
+    return [];
+  }
+}
+
+async function envoyer(url, options) {
+  const reponse = await fetch(url, { ...options, signal: AbortSignal.timeout(15_000) });
+  if (!reponse.ok) throw new Error(`Sentry a répondu ${reponse.status} : ${(await reponse.text()).slice(0, 200)}`);
+}
+
+function checkIn(dsn, statut) {
+  return envoyer(`https://${dsn.hote}/api/${dsn.projet}/cron/${SURVEILLANCE}/${dsn.cle}/`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status: statut, monitor_config: REGLAGE_SURVEILLANCE }),
+  });
+}
+
+function erreur(dsn, manquants, jour) {
+  const evenement = {
+    event_id: randomUUID().replaceAll("-", ""),
+    timestamp: Date.now() / 1000,
+    platform: "node",
+    level: "error",
+    logger: "veilleur",
+    message: { formatted: `Relevés manquants le ${jour} : ${manquants.join(", ")}` },
+    // Un seul problème Sentry pour toutes les journées ratées : il revient au lieu de s'empiler.
+    fingerprint: ["releves-manquants"],
+    tags: Object.fromEntries(manquants.map((nom) => [`manque.${nom.split(" ")[0].toLowerCase()}`, "oui"])),
+  };
+  const corps = [
+    JSON.stringify({ event_id: evenement.event_id, dsn: dsn.texte }),
+    JSON.stringify({ type: "event" }),
+    JSON.stringify(evenement),
+  ].join("\n");
+  return envoyer(`https://${dsn.hote}/api/${dsn.projet}/envelope/?sentry_key=${dsn.cle}&sentry_version=7`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-sentry-envelope" },
+    body: corps,
+  });
+}
+
+export async function principal(argumentsLigne, maintenant = new Date()) {
+  const jour = jourParis(maintenant);
+  const manquants = relevesManquants({
+    maintenant,
+    dateAmazon: dateDuReleve(RELEVE_AMAZON),
+    dateVentes: dateDuReleve(RELEVE_VENTES),
+    commitsSoluce: commitsRecents(),
+  });
+  const bilan = manquants.length === 0 ? "les 3 relevés sont faits" : `manquent : ${manquants.join(", ")}`;
+  console.log(`${maintenant.toISOString()} veilleur ${jour} : ${bilan}`);
+  if (argumentsLigne.includes("--essai")) return manquants.length === 0 ? 0 : 3;
+  const dsn = lireDsn(readFileSync(FICHIER_DSN, "utf8"));
+  // Le check-in part même si l'erreur détaillée échoue : c'est lui qui déclenche l'alerte.
+  const envois = await Promise.allSettled([
+    manquants.length > 0 ? erreur(dsn, manquants, jour) : Promise.resolve(),
+    checkIn(dsn, manquants.length === 0 ? "ok" : "error"),
+  ]);
+  const rate = envois.find((envoi) => envoi.status === "rejected");
+  if (rate) throw rate.reason;
+  return manquants.length === 0 ? 0 : 3;
+}
+
+if (lanceDirectement(import.meta.url)) {
+  principal(process.argv.slice(2))
+    .then((code) => {
+      process.exitCode = code;
+    })
+    .catch((probleme) => {
+      // Sans check-in, Sentry alertera seul à 21 h : l'échec reste visible.
+      console.error(`Veilleur en panne : ${probleme.message}`);
+      process.exitCode = 1;
+    });
+}
