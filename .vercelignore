@@ -1,0 +1,3 @@
+# Scripts de relevé lancés sur le PC : profil Chrome connecté à Amazon, DSN Sentry, journaux.
+# Vercel CLI ne lit pas .gitignore : sans ce fichier, ils partiraient à chaque envoi.
+ventes/

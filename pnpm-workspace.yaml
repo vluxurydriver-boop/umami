@@ -2,6 +2,8 @@ packages:
   - '**'
   - '!dist'
   - '!**/dist/**'
+  # ventes/ : scripts de relevé lancés sur le PC (playwright-core), hors du site de stats.
+  - '!ventes'
 allowBuilds:
   '@parcel/watcher': false
   '@prisma/engines': true

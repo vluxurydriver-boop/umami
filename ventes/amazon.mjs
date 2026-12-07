@@ -1,7 +1,7 @@
 // Transforme un relevé Amazon Partenaires (tableaux lus sur la page Gains) en ventes pour Umami.
 // Usage : node ventes/amazon.mjs <releve-amazon.json>
 //
-// releve-amazon.json (écrit par la session du matin, skill releve-amazon) :
+// releve-amazon.json (écrit chaque matin par ventes/amazon_lecteur.mjs, ou à la main avec le skill releve-amazon) :
 // {
 //   "date": "2026-11-26",
 //   "tout":  { "entete": ["Date", "Clics", …], "lignes": [["2026-11-25", "3", …]] },

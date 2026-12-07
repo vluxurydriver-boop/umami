@@ -1,7 +1,7 @@
-// Décide si un relevé (Amazon ou assets) peut appeler Claude. Les tâches partent plusieurs fois par jour
-// (horaires, ouverture de session, déverrouillage du PC) : ce contrôle évite de consommer du quota pour rien.
+// Décide si un relevé (Amazon par script, assets par Claude) peut partir. Les tâches partent plusieurs fois par jour
+// (horaires, ouverture de session, déverrouillage du PC) : ce contrôle évite de consommer du quota ou de solliciter Amazon pour rien.
 // Usage : node ventes/depart.mjs <releve.json> <essais.json>
-// Codes lus par les lanceurs .cmd : 0 = Claude peut partir, 2 = rien à faire (silencieux), 1 = erreur.
+// Codes lus par les lanceurs .cmd : 0 = le relevé peut partir, 2 = rien à faire (silencieux), 1 = erreur.
 import { readFileSync, writeFileSync } from "node:fs";
 import { lanceDirectement } from "./lance_directement.mjs";
 
@@ -55,7 +55,7 @@ export function principal([cheminReleve, cheminEssais], maintenant = new Date())
     essais: Array.isArray(anciens) ? anciens : [],
   });
   if (!partir) return 2;
-  // Écrit AVANT d'appeler Claude : un essai qui plante compte aussi.
+  // Écrit AVANT de lancer le relevé : un essai qui plante compte aussi.
   writeFileSync(cheminEssais, `${JSON.stringify(essais)}\n`);
   return 0;
 }

@@ -16,3 +16,6 @@ playwright.api.config.ts
 docker-compose.test.yml
 playwright-report
 test-results
+
+# Relevés lancés sur le PC (profil Chrome connecté à Amazon, DSN Sentry) : jamais dans une image.
+ventes/donnees

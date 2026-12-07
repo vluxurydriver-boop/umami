@@ -1,0 +1,9 @@
+{
+  "name": "vllv-stats-ventes",
+  "private": true,
+  "type": "module",
+  "description": "Relevés des ventes (Amazon Partenaires, assets) envoyés aux statistiques. Dépendances propres à ce dossier.",
+  "dependencies": {
+    "playwright-core": "1.65.2"
+  }
+}

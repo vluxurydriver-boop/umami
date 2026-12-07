@@ -34,4 +34,14 @@ Copie d'Umami (stats.vllvapps.fr) pour les sites de VLLV Apps. Le code d'Umami l
 - Bug : Claude appelé alors que le relevé du jour existe, ou plus de 3 fois par jour.
 - Bug : un lanceur qui s'arrête sur une erreur sans prévenir. Les tâches passent par `conhost --headless`, qui rend toujours 0 : le code affiché par Windows ne prouve rien.
 - Bug : un test qui dépend de l'heure du PC (les relevés ne partent qu'entre 6 h et 23 h).
-- Limite connue : un envoi d'assets raté n'est retenté qu'au relevé réussi suivant. Amazon renvoie seul, sans appeler Claude, tant que son dernier relevé est là.
+- Limite connue : un envoi d'assets raté n'est retenté qu'au relevé réussi suivant. Amazon renvoie seul, sans rouvrir la page, tant que son dernier relevé est là.
+
+## Relevé Amazon par script (`ventes/amazon_lecteur.mjs`)
+
+- Bug : un relevé vide ou incomplet écrit comme réussi (le veilleur ne préviendrait plus). Le tableau tous codes exige au moins un jour et la ligne « Affichage de 1 - N articles ».
+- Bug : lire les lignes cachées du tableau (« Aucune donnée », « pas en mesure », « session expirée » sont toujours dans la page) ; seules les lignes visibles comptent.
+- Décision : tout ou rien. Un code illisible fait échouer le relevé entier ; le relevé suivant couvre 30 jours.
+- Décision : « Aucune donnée trouvée » par code est normal (Amazon masque le détail quand le trafic est faible).
+- Décision : aucun mot de passe dans le code ; Valentin se connecte dans le profil `ventes/donnees/chrome-amazon` (hors git). Ne jamais lire le JSON interne ni le jeton d'Amazon.
+- `ventes/` est exclu du workspace pnpm (`pnpm-workspace.yaml`) : son `package.json` sinon casse `--frozen-lockfile` sur Vercel et Docker.
+- `.vercelignore` et `.dockerignore` excluent `ventes/` : Vercel CLI ignore `.gitignore`, le profil Chrome connecté partirait à chaque envoi. Tout nouveau fichier privé hors git doit y être couvert.
