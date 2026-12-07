@@ -1,5 +1,5 @@
-// Envoie des ventes au site « Ventes » d'Umami (stats.vllvapps.fr), sans doublon.
-// /api/send ne dédoublonne pas : un journal local par source garde l'identifiant de chaque envoi.
+// Envoie des ventes au site « Ventes » d'Umami (stats.vllvapps.fr) et à PostHog, sans doublon.
+// Ni l'un ni l'autre ne dédoublonne sûrement : un journal local par source et par destination garde l'identifiant de chaque envoi.
 //
 // Usage :
 //   node ventes/envoi.mjs assets <ventes.csv>   ventes d'assets (fichier du relevé Asset Company)
@@ -9,6 +9,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, r
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { lanceDirectement } from "./lance_directement.mjs";
+import { posterPosthog } from "./posthog.mjs";
 
 export const SITE_VENTES = "4c4e48f6-28a1-4065-93d1-226302899766";
 const ADRESSE = "https://stats.vllvapps.fr/api/send";
@@ -155,7 +156,19 @@ export function envoyer(ventes, options) {
   return avecVerrou(options.journal, () => envoyerSansVerrou(ventes, options));
 }
 
-async function envoyerSansVerrou(ventes, { journal, site = SITE_VENTES, adresse = ADRESSE, fetch = globalThis.fetch }) {
+async function posterUmami(vente, { site, adresse, fetch }) {
+  const rep = await fetch(adresse, {
+    method: "POST",
+    signal: AbortSignal.timeout(DELAI_ENVOI_MS),
+    headers: { "content-type": "application/json", "user-agent": NAVIGATEUR },
+    body: JSON.stringify(charge(vente, site)),
+  });
+  if (!rep.ok) throw new Error(`Umami a refusé ${vente.id} : ${rep.status} ${await rep.text()}`);
+  const corps = await rep.json();
+  if (corps.beep) throw new Error(`Umami a pris l'envoi de ${vente.id} pour un robot`);
+}
+
+async function envoyerSansVerrou(ventes, { journal, site = SITE_VENTES, adresse = ADRESSE, fetch = globalThis.fetch, poster = posterUmami }) {
   const deja = lireJournal(journal);
   ecrireJournal(journal, deja);
   const connus = new Set(deja);
@@ -168,19 +181,40 @@ async function envoyerSansVerrou(ventes, { journal, site = SITE_VENTES, adresse 
     else valides.push(v);
   }
   for (const v of valides) {
-    const rep = await fetch(adresse, {
-      method: "POST",
-      signal: AbortSignal.timeout(DELAI_ENVOI_MS),
-      headers: { "content-type": "application/json", "user-agent": NAVIGATEUR },
-      body: JSON.stringify(charge(v, site)),
-    });
-    if (!rep.ok) throw new Error(`Umami a refusé ${v.id} : ${rep.status} ${await rep.text()}`);
-    const corps = await rep.json();
-    if (corps.beep) throw new Error(`Umami a pris l'envoi de ${v.id} pour un robot`);
+    await poster(v, { site, adresse, fetch });
     connus.add(v.id);
     ecrireJournal(journal, [...connus]);
   }
   return { envoyees: valides.length, deja: ventes.length - nouvelles.length, ecartees };
+}
+
+/** Journal PostHog d'une source : à côté de celui d'Umami (envoyes-amazon.json → envoyes-amazon-posthog.json). */
+export const journalPosthog = (journalUmami) => journalUmami.replace(/\.json$/, "-posthog.json");
+
+/**
+ * Envoie à Umami puis à PostHog, chacun avec son journal : un journal PostHog vide reprend tout l'historique.
+ * `fabrique(idsDejaEnvoyes)` donne les ventes à envoyer à une destination (les assets dépendent du journal).
+ * Un échec d'une destination n'empêche pas l'autre ; il est relancé à la fin pour que la tâche échoue.
+ */
+export async function envoyerPartout(fabrique, journalUmami, { fetch = globalThis.fetch } = {}) {
+  const destinations = [
+    ["umami", { journal: journalUmami, fetch }],
+    ["posthog", { journal: journalPosthog(journalUmami), fetch, poster: (v, o) => posterPosthog(v, { fetch: o.fetch }) }],
+  ];
+  const bilan = {};
+  const echecs = [];
+  for (const [nom, options] of destinations) {
+    try {
+      // Ventes calculées sous le verrou : un envoi concurrent ne peut pas changer le journal entre-temps.
+      bilan[nom] = await avecVerrou(options.journal, () => envoyerSansVerrou(fabrique(lireJournal(options.journal)), options));
+    } catch (probleme) {
+      bilan[nom] = { echec: probleme.message };
+      echecs.push(probleme);
+    }
+  }
+  console.log(JSON.stringify(bilan));
+  if (echecs.length) throw echecs[0];
+  return bilan;
 }
 
 if (lanceDirectement(import.meta.url)) {
@@ -190,6 +224,6 @@ if (lanceDirectement(import.meta.url)) {
     process.exit(2);
   }
   const journal = join(dossierDonnees, "envoyes-assets.json");
-  const ventes = ventesAssets(readFileSync(fichier, "utf8"), lireJournal(journal));
-  console.log(JSON.stringify(await envoyer(ventes, { journal })));
+  const texte = readFileSync(fichier, "utf8");
+  await envoyerPartout((deja) => ventesAssets(texte, deja), journal);
 }

@@ -11,7 +11,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { lanceDirectement } from "./lance_directement.mjs";
-import { dossierDonnees, envoyer } from "./envoi.mjs";
+import { dossierDonnees, envoyerPartout } from "./envoi.mjs";
 
 const DELAI_JOURS = 2;
 const COLONNES = { date: "Date", clics: "Clics", commandes: "Articles commandés", expedies: "Articles expédiés nets", gains: "Total des revenus" };
@@ -76,5 +76,5 @@ export function ventesAmazon(releve) {
 
 if (lanceDirectement(import.meta.url)) {
   const releve = JSON.parse(readFileSync(process.argv[2], "utf8"));
-  console.log(JSON.stringify(await envoyer(ventesAmazon(releve), { journal: join(dossierDonnees, "envoyes-amazon.json") })));
+  await envoyerPartout(() => ventesAmazon(releve), join(dossierDonnees, "envoyes-amazon.json"));
 }
