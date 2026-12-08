@@ -52,4 +52,5 @@ Copie d'Umami (stats.vllvapps.fr) pour les sites de VLLV Apps. Le code d'Umami l
 
 - Bug : un envoi annexe (PostHog, mémoire `donnees/derniers-releves.json`) qui empêche ou retarde le check-in Sentry : c'est lui qui déclenche l'alerte.
 - Bug : la date du dernier relevé réussi perdue après un essai raté (le lanceur efface le relevé avant chaque essai) : la mémoire garde la plus récente, date future écartée.
+- Bug : la soluce cherchée dans la seule copie locale du dépôt GTA : depuis le 08/12 elle est commitée par GitHub Actions, lire origin/main après un fetch.
 - Bug : un envoi raté non nommé dans le journal (« fetch failed » seul ne dit pas lequel).

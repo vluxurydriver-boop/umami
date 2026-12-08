@@ -121,17 +121,37 @@ export function lireCommits(sortie) {
 }
 
 // Seulement les commits de soluce : les autres commits du site ne repoussent pas la dernière soluce hors de la lecture.
+// Depuis le 08/12, la soluce se fait dans GitHub Actions : ses commits n'arrivent pas seuls dans la copie du PC.
+// `fetch` met à jour origin/main sans toucher aux fichiers ni à la branche locale ; hors ligne, la dernière copie connue sert.
 function commitsSoluce() {
   try {
-    const sortie = execFileSync(
+    // Jamais de fenêtre de connexion GitHub à 20 h : un accès expiré échoue tout de suite.
+    // --no-write-fetch-head : un `git pull` lancé au même moment par une autre session ne relit pas notre fetch.
+    execFileSync("git", ["-C", DEPOT_SOLUCE, "fetch", "-q", "--no-write-fetch-head", "origin", "main"], {
+      stdio: ["ignore", "ignore", "pipe"],
+      encoding: "utf8",
+      timeout: 60_000,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" },
+    });
+  } catch (probleme) {
+    // Réseau, accès ou dépôt occupé : on lit ce qui est déjà là, et le journal le dit.
+    const raison = probleme.stderr?.trim().split("\n")[0] || probleme.code || probleme.message;
+    console.error(`dépôt GTA : mise à jour depuis GitHub ratée (${raison}), copie locale lue`);
+  }
+  const lire = (branches) =>
+    execFileSync(
       "git",
-      ["-C", DEPOT_SOLUCE, "log", "-n", "5", "--fixed-strings", `--grep=${MARQUE_SOLUCE}`, "--format=%aI%x09%s"],
+      ["-C", DEPOT_SOLUCE, "log", ...branches, "-n", "5", "--fixed-strings", `--grep=${MARQUE_SOLUCE}`, "--format=%aI%x09%s"],
       { encoding: "utf8" },
     );
-    return lireCommits(sortie);
-  } catch {
-    return [];
+  for (const branches of [["HEAD", "origin/main"], ["HEAD"]]) {
+    try {
+      return lireCommits(lire(branches));
+    } catch {
+      // origin/main absent : on retente avec la branche locale seule.
+    }
   }
+  return [];
 }
 
 function lireMemoire() {
