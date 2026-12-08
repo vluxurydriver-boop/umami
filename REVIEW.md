@@ -47,3 +47,9 @@ Copie d'Umami (stats.vllvapps.fr) pour les sites de VLLV Apps. Le code d'Umami l
 - Décision : aucun mot de passe dans le code ; Valentin se connecte dans le profil `ventes/donnees/chrome-amazon` (hors git). Ne jamais lire le JSON interne ni le jeton d'Amazon.
 - `ventes/` est exclu du workspace pnpm (`pnpm-workspace.yaml`) : son `package.json` sinon casse `--frozen-lockfile` sur Vercel et Docker.
 - `.vercelignore` et `.dockerignore` excluent `ventes/` : Vercel CLI ignore `.gitignore`, le profil Chrome connecté partirait à chaque envoi. Tout nouveau fichier privé hors git doit y être couvert.
+
+## Veilleur (`ventes/veilleur.mjs`)
+
+- Bug : un envoi annexe (PostHog, mémoire `donnees/derniers-releves.json`) qui empêche ou retarde le check-in Sentry : c'est lui qui déclenche l'alerte.
+- Bug : la date du dernier relevé réussi perdue après un essai raté (le lanceur efface le relevé avant chaque essai) : la mémoire garde la plus récente, date future écartée.
+- Bug : un envoi raté non nommé dans le journal (« fetch failed » seul ne dit pas lequel).

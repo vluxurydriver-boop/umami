@@ -28,12 +28,27 @@ export function chargePosthog(vente) {
   };
 }
 
-export async function posterPosthog(vente, { fetch = globalThis.fetch, adresse = ADRESSE_POSTHOG } = {}) {
+export async function posterPosthog(vente, options = {}) {
+  await posterChargePosthog(chargePosthog(vente), vente.id, options);
+}
+
+/** Événement technique (sans fiche personne) : `nom`, `proprietes`, émetteur et date ISO. */
+export function chargeEvenement({ nom, proprietes, emetteur, horodatage }) {
+  return {
+    api_key: CLE_PUBLIQUE,
+    event: nom,
+    distinct_id: emetteur,
+    timestamp: horodatage,
+    properties: { ...proprietes, $process_person_profile: false },
+  };
+}
+
+export async function posterChargePosthog(charge, libelle, { fetch = globalThis.fetch, adresse = ADRESSE_POSTHOG } = {}) {
   const rep = await fetch(adresse, {
     method: "POST",
     signal: AbortSignal.timeout(DELAI_ENVOI_MS),
     headers: { "content-type": "application/json" },
-    body: JSON.stringify(chargePosthog(vente)),
+    body: JSON.stringify(charge),
   });
-  if (!rep.ok) throw new Error(`PostHog a refusé ${vente.id} : ${rep.status} ${await rep.text()}`);
+  if (!rep.ok) throw new Error(`PostHog a refusé ${libelle} : ${rep.status} ${await rep.text()}`);
 }

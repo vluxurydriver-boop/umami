@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { lireCommits, lireDsn, relevesManquants } from "./veilleur.mjs";
+import { chargeEtat, derniersReleves, fusionnerDerniers, lireCommits, lireDsn, relevesManquants } from "./veilleur.mjs";
 
 test("la sortie de git log se lit ligne à ligne, tabulation du sujet comprise", () => {
   const sortie = "2026-12-06T11:28:23+01:00\tfeat: soluce du jour (automatique) : a\tb\r\n2026-12-05T12:36:27+01:00\tfix: x\n";
@@ -63,4 +63,48 @@ test("le DSN se découpe en clé, hôte et projet, et refuse le reste", () => {
   });
   assert.throws(() => lireDsn("http://abc@evil.example/1"), /illisible/);
   assert.throws(() => lireDsn(""), /illisible/);
+});
+
+test("le dernier relevé de chaque sorte : date du fichier, dernier commit de soluce au jour de Paris", () => {
+  const commits = [
+    { date: "2026-12-04T10:00:00+01:00", sujet: "feat: soluce du jour (automatique) : a" },
+    // 00 h 30 à Paris le 06/12 = 23 h 30 UTC le 05/12.
+    { date: "2026-12-05T23:30:00Z", sujet: "feat: soluce du jour (automatique) : b" },
+    { date: "2026-12-07T09:00:00+01:00", sujet: "fix: autre chose" },
+    { date: "pas une date", sujet: "feat: soluce du jour (automatique) : c" },
+  ];
+  assert.deepEqual(derniersReleves({ dateAmazon: "2026-12-06", dateVentes: null, commitsSoluce: commits }), {
+    amazon: "2026-12-06",
+    soluce: "2026-12-06",
+    ventes: null,
+  });
+  assert.deepEqual(derniersReleves({ dateAmazon: 20261206, dateVentes: "06/12/2026", commitsSoluce: [] }), {
+    amazon: null,
+    soluce: null,
+    ventes: null,
+  });
+});
+
+test("l'état envoyé à PostHog compte les relevés à l'heure, sans fiche personne", () => {
+  const derniers = { amazon: JOUR, soluce: "2026-12-05", ventes: JOUR };
+  const c = chargeEtat({ maintenant: MAINTENANT, derniers, manquants: ["soluce GTA du jour"] });
+  assert.equal(c.event, "releves-etat");
+  assert.equal(c.timestamp, MAINTENANT.toISOString());
+  assert.deepEqual(c.properties, { ...derniers, a_l_heure: 2, manquants: "soluce GTA du jour", $process_person_profile: false });
+  assert.equal(chargeEtat({ maintenant: MAINTENANT, derniers, manquants: [] }).properties.manquants, "aucun");
+});
+
+test("un relevé raté (fichier effacé par son lanceur) garde la date du dernier relevé réussi", () => {
+  const notes = { amazon: "2026-12-05", soluce: "2026-12-06", ventes: "2026-12-01" };
+  const lus = { amazon: null, soluce: "2026-12-04", ventes: "2026-12-06" };
+  assert.deepEqual(fusionnerDerniers(notes, lus, JOUR), { amazon: "2026-12-05", soluce: "2026-12-06", ventes: "2026-12-06" });
+  // Première fois (mémoire absente ou abîmée) : les dates lues seules.
+  assert.deepEqual(fusionnerDerniers({}, lus, JOUR), lus);
+  assert.deepEqual(fusionnerDerniers(null, lus, JOUR), lus);
+});
+
+test("une date future ou illisible n'entre pas dans la mémoire", () => {
+  const notes = { amazon: "2026-12-31", soluce: "hier", ventes: null };
+  const lus = { amazon: "2026-12-04", soluce: "2026-12-07", ventes: "2026-12-05" };
+  assert.deepEqual(fusionnerDerniers(notes, lus, JOUR), { amazon: "2026-12-04", soluce: null, ventes: "2026-12-05" });
 });

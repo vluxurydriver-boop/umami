@@ -3,15 +3,17 @@
 // - tout est là : check-in « ok » ;
 // - un relevé manque : check-in « error » + une erreur Sentry qui nomme les relevés manquants (e-mail) ;
 // - le veilleur ne passe pas (PC éteint, tâche cassée) : Sentry alerte seul, faute de check-in.
+// Il envoie aussi à PostHog l'événement « releves-etat » (date du dernier relevé de chaque sorte), lu par le tableau « Suivi VLLV ».
 // Adresse d'envoi Sentry (DSN) : ventes/donnees/sentry-dsn.txt, hors git (dépôt public).
 // Usage : node ventes/veilleur.mjs [--essai]   (--essai : affiche le bilan sans rien envoyer)
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { jourParis, joursEntre } from "./depart.mjs";
 import { lanceDirectement } from "./lance_directement.mjs";
+import { chargeEvenement, posterChargePosthog } from "./posthog.mjs";
 
 const ICI = dirname(fileURLToPath(import.meta.url));
 const RELEVE_AMAZON = join(ICI, "donnees", "releve-amazon.json");
@@ -19,6 +21,8 @@ const RELEVE_VENTES = "D:/Projets/150_nouveaux_modeles_3D_V1/_travail/ventes/rel
 const DEPOT_SOLUCE = "D:/Projets/gta-inside-site";
 const MARQUE_SOLUCE = "soluce du jour (automatique)";
 const FICHIER_DSN = join(ICI, "donnees", "sentry-dsn.txt");
+// Date du dernier relevé réussi de chaque sorte, gardée d'un passage à l'autre (hors git, comme tout donnees/).
+const MEMOIRE = join(ICI, "donnees", "derniers-releves.json");
 const SURVEILLANCE = "releves-du-jour";
 // Ventes 3D relevées une fois par semaine : même valeur que « --tous-les » dans lancer_releve.cmd (dépôt des packs 3D).
 export const VENTES_TOUS_LES = 7;
@@ -44,6 +48,48 @@ export function relevesManquants({ maintenant, dateAmazon, dateVentes, commitsSo
   );
   if (!soluce) manquants.push("soluce GTA du jour");
   return manquants;
+}
+
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const dateOuRien = (texte) => (typeof texte === "string" && DATE.test(texte) ? texte : null);
+
+/** Jour du dernier relevé réussi de chaque sorte (soluce : jour à Paris de son dernier commit), `null` si introuvable. */
+export function derniersReleves({ dateAmazon, dateVentes, commitsSoluce }) {
+  const joursSoluce = commitsSoluce
+    .filter(({ sujet }) => sujet.includes(MARQUE_SOLUCE))
+    .map(({ date }) => new Date(date))
+    .filter((date) => !Number.isNaN(date.getTime()))
+    .map(jourParis)
+    .sort();
+  return { amazon: dateOuRien(dateAmazon), soluce: joursSoluce.at(-1) ?? null, ventes: dateOuRien(dateVentes) };
+}
+
+/**
+ * Garde, sorte par sorte, la plus récente des dates lue et notée au passage précédent : le lanceur efface
+ * le relevé avant chaque essai, un essai raté ne doit pas faire oublier le dernier réussi.
+ * Une date postérieure à `jour` est écartée (elle resterait collée pour toujours).
+ */
+export function fusionnerDerniers(notes, lus, jour) {
+  const valide = (date) => {
+    const lue = dateOuRien(date);
+    return lue !== null && lue <= jour ? lue : null;
+  };
+  return Object.fromEntries(
+    Object.entries(lus).map(([sorte, date]) => {
+      const [lue, notee] = [valide(date), valide(notes?.[sorte])];
+      return [sorte, lue === null || (notee !== null && notee > lue) ? notee : lue];
+    }),
+  );
+}
+
+/** Événement PostHog « releves-etat » : ce que le tableau « Suivi VLLV » affiche dans son bloc État. */
+export function chargeEtat({ maintenant, derniers, manquants }) {
+  return chargeEvenement({
+    nom: "releves-etat",
+    emetteur: "veilleur-releves",
+    horodatage: maintenant.toISOString(),
+    proprietes: { ...derniers, a_l_heure: Object.keys(derniers).length - manquants.length, manquants: manquants.join(", ") || "aucun" },
+  });
 }
 
 /** « https://CLE@HOTE/PROJET » → morceaux utiles ; refuse toute autre forme. */
@@ -74,11 +120,25 @@ export function lireCommits(sortie) {
     });
 }
 
-function commitsRecents() {
+// Seulement les commits de soluce : les autres commits du site ne repoussent pas la dernière soluce hors de la lecture.
+function commitsSoluce() {
   try {
-    return lireCommits(execFileSync("git", ["-C", DEPOT_SOLUCE, "log", "-n", "30", "--format=%aI%x09%s"], { encoding: "utf8" }));
+    const sortie = execFileSync(
+      "git",
+      ["-C", DEPOT_SOLUCE, "log", "-n", "5", "--fixed-strings", `--grep=${MARQUE_SOLUCE}`, "--format=%aI%x09%s"],
+      { encoding: "utf8" },
+    );
+    return lireCommits(sortie);
   } catch {
     return [];
+  }
+}
+
+function lireMemoire() {
+  try {
+    return JSON.parse(readFileSync(MEMOIRE, "utf8"));
+  } catch {
+    return {};
   }
 }
 
@@ -121,23 +181,37 @@ function erreur(dsn, manquants, jour) {
 
 export async function principal(argumentsLigne, maintenant = new Date()) {
   const jour = jourParis(maintenant);
-  const manquants = relevesManquants({
-    maintenant,
-    dateAmazon: dateDuReleve(RELEVE_AMAZON),
-    dateVentes: dateDuReleve(RELEVE_VENTES),
-    commitsSoluce: commitsRecents(),
-  });
+  const lus = { dateAmazon: dateDuReleve(RELEVE_AMAZON), dateVentes: dateDuReleve(RELEVE_VENTES), commitsSoluce: commitsSoluce() };
+  const manquants = relevesManquants({ maintenant, ...lus });
+  const derniers = fusionnerDerniers(lireMemoire(), derniersReleves(lus), jour);
+  const etat = chargeEtat({ maintenant, derniers, manquants });
   const bilan = manquants.length === 0 ? "les 3 relevés sont faits" : `manquent : ${manquants.join(", ")}`;
   console.log(`${maintenant.toISOString()} veilleur ${jour} : ${bilan}`);
-  if (argumentsLigne.includes("--essai")) return manquants.length === 0 ? 0 : 3;
+  if (argumentsLigne.includes("--essai")) {
+    console.log(`PostHog recevrait : ${JSON.stringify(etat.properties)}`);
+    return manquants.length === 0 ? 0 : 3;
+  }
   const dsn = lireDsn(readFileSync(FICHIER_DSN, "utf8"));
-  // Le check-in part même si l'erreur détaillée échoue : c'est lui qui déclenche l'alerte.
-  const envois = await Promise.allSettled([
-    manquants.length > 0 ? erreur(dsn, manquants, jour) : Promise.resolve(),
-    checkIn(dsn, manquants.length === 0 ? "ok" : "error"),
-  ]);
-  const rate = envois.find((envoi) => envoi.status === "rejected");
-  if (rate) throw rate.reason;
+  // Le check-in part même si l'erreur détaillée ou PostHog échoue : c'est lui qui déclenche l'alerte.
+  // PostHog raté : le veilleur finit en échec (journal) et le tableau garde l'état précédent, daté.
+  const envois = [
+    ["erreur Sentry", manquants.length > 0 ? erreur(dsn, manquants, jour) : Promise.resolve()],
+    ["check-in Sentry", checkIn(dsn, manquants.length === 0 ? "ok" : "error")],
+    ["PostHog", posterChargePosthog(etat, "l'état des relevés")],
+  ];
+  const resultats = await Promise.allSettled(envois.map(([, envoi]) => envoi));
+  const rates = resultats.flatMap((resultat, i) => {
+    if (resultat.status !== "rejected") return [];
+    const { message, cause } = resultat.reason;
+    return [`${envois[i][0]} : ${message}${cause?.code ? ` (${cause.code})` : ""}`];
+  });
+  // La mémoire ne sert qu'à l'affichage : écrite après les envois, son échec ne bloque jamais l'alerte.
+  try {
+    writeFileSync(MEMOIRE, JSON.stringify(derniers, null, 1));
+  } catch (probleme) {
+    rates.push(`mémoire des relevés : ${probleme.message}`);
+  }
+  if (rates.length > 0) throw new Error(rates.join(" ; "));
   return manquants.length === 0 ? 0 : 3;
 }
 
@@ -147,8 +221,8 @@ if (lanceDirectement(import.meta.url)) {
       process.exitCode = code;
     })
     .catch((probleme) => {
-      // Sans check-in, Sentry alertera seul à 21 h : l'échec reste visible.
-      console.error(`Veilleur en panne : ${probleme.message}`);
+      // Chaque envoi refusé est nommé. Panne avant les envois ou check-in raté : Sentry alertera seul à 21 h. PostHog raté : le tableau garde l'état précédent.
+      console.error(`Veilleur en échec : ${probleme.message}`);
       process.exitCode = 1;
     });
 }
