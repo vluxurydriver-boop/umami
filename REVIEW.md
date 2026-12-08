@@ -19,6 +19,7 @@ Copie d'Umami (stats.vllvapps.fr) pour les sites de VLLV Apps. Le code d'Umami l
 
 - Une réponse d'Umami perdue après l'enregistrement (coupure réseau) laisse la vente hors du journal : elle repartira. Inhérent à `/api/send`.
 - Ventes d'assets : seul l'écart de total par jour, site et pack part. Un remboursement (total en baisse) n'est pas retiré d'Umami.
+- Compteurs d'assets (`compteursAssets`, événement `assets-jour`) : seul ce qui dépasse le plus haut cumul déjà vu ou déjà envoyé part, compteur par compteur. Voulu : une ligne Fab absente notée 0 ne fait pas repartir tout le cumul. Conséquences acceptées : une collection retirée puis remise compte 0 ; une lecture fausse vers le haut, une fois envoyée, bloque ce compteur jusqu'à ce que le vrai cumul la dépasse. Dans ce cas, retirer l'identifiant `assets-jour:…@…` fautif de `donnees/envoyes-assets.json` et de `envoyes-assets-posthog.json` (corriger l'historique seul ne suffit pas).
 
 ## Ne pas signaler
 

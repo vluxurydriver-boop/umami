@@ -2,7 +2,8 @@
 // Ni l'un ni l'autre ne dédoublonne sûrement : un journal local par source et par destination garde l'identifiant de chaque envoi.
 //
 // Usage :
-//   node ventes/envoi.mjs assets <ventes.csv>   ventes d'assets (fichier du relevé Asset Company)
+//   node ventes/envoi.mjs assets <ventes.csv>   ventes d'assets (fichier du relevé Asset Company),
+//     plus les compteurs (vues, téléchargements…) de compteurs-historique.csv, dans le même dossier
 //
 // Vente : { id, date: "AAAA-MM-JJ", nom, chemin, montant (nombre, ou null = sans revenu), devise, details: {…} }
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -44,13 +45,8 @@ const centimes = (n) => Math.round(n * 100);
 // qu'au total par jour, site et pack. L'identifiant porte ce total (« @centimes#nombre ») et
 // seul l'écart avec le dernier total envoyé part. Un total en baisse (remboursement) n'envoie rien.
 export function ventesAssets(texte, dejaEnvoyes = []) {
-  const lignes = texte.replace(/^﻿/, "").split(/\r?\n/).filter((l) => l.trim() !== "");
-  if (lignes.length < 2) return [];
-  const entete = decouper(lignes[0]);
   const groupes = new Map();
-  for (const l of lignes.slice(1)) {
-    const cases = decouper(l);
-    const r = Object.fromEntries(entete.map((nom, i) => [nom, cases[i] ?? ""]));
+  for (const r of lireLignes(texte)) {
     const cle = `asset:${r.date}:${r.site}:${r.pack}`;
     const g = groupes.get(cle) ?? { date: r.date, site: r.site, pack: r.pack, part: 0, prix: 0, nombre: 0 };
     g.part += montantLu(r.part_usd);
@@ -80,6 +76,74 @@ export function ventesAssets(texte, dejaEnvoyes = []) {
       devise: "USD",
       details: { pack: g.pack, site: g.site, ventes: Math.max(g.nombre - avant.nombre, 0), prix: Math.round(g.prix * 100) / 100 },
     }];
+  });
+}
+
+const COMPTEURS = ["vues", "telechargements", "paiements", "collections"];
+const compteLu = (v) => (/^\d+$/.test(String(v ?? "").trim()) ? Number(v) : null);
+const cumulsDe = (ligne) => Object.fromEntries(COMPTEURS.map((m) => [m, compteLu(ligne[m])]));
+const plusGrand = (a, b) => (a === null ? b : b === null ? a : Math.max(a, b));
+
+function lireLignes(texte) {
+  const lignes = texte.replace(/^﻿/, "").split(/\r?\n/).filter((l) => l.trim() !== "");
+  if (lignes.length < 2) return [];
+  const entete = decouper(lignes[0]);
+  return lignes.slice(1).map((l) => {
+    const cases = decouper(l);
+    return Object.fromEntries(entete.map((nom, i) => [nom, cases[i] ?? ""]));
+  });
+}
+
+// Cumuls déjà envoyés par jour, site et pack : l'identifiant les porte (« @vues/téléch./paiements/collections »).
+function cumulsEnvoyes(dejaEnvoyes) {
+  const envoyes = new Map();
+  for (const id of dejaEnvoyes) {
+    const m = /^(assets-jour:.+)@([^@]*)$/.exec(id);
+    if (!m) continue;
+    const lus = m[2].split("/");
+    const avant = envoyes.get(m[1]) ?? {};
+    envoyes.set(m[1], Object.fromEntries(COMPTEURS.map((c, i) => [c, plusGrand(avant[c] ?? null, compteLu(lus[i]))])));
+  }
+  return envoyes;
+}
+
+// Compteurs d'assets (compteurs-historique.csv du relevé) : des cumuls depuis la mise en vente.
+// Chaque relevé envoie, par site et par pack, ce qui dépasse le plus haut cumul déjà vu ou déjà
+// envoyé (plusieurs jours si un relevé a manqué ; un relevé refait le même jour n'envoie que le
+// supplément). Un compteur en baisse (ligne Fab absente notée 0, collection retirée) ne fait donc
+// rien repartir : seule une hausse au-dessus de ce plus haut compte. Un compteur vide ne part pas,
+// le premier relevé sert de départ.
+export function compteursAssets(texte, dejaEnvoyes = []) {
+  const envoyes = cumulsEnvoyes(dejaEnvoyes);
+  const suites = new Map();
+  for (const r of lireLignes(texte)) {
+    const cle = `${r.site}:${r.pack}`;
+    suites.set(cle, [...(suites.get(cle) ?? []), r]);
+  }
+  return [...suites].flatMap(([cle, suite]) => {
+    const triee = [...suite].sort((a, b) => a.releve.localeCompare(b.releve));
+    let plusHaut = cumulsDe(triee[0]);
+    return triee.slice(1).flatMap((r) => {
+      const cleJour = `assets-jour:${r.releve}:${cle}`;
+      const actuel = cumulsDe(r);
+      const envoye = envoyes.get(cleJour) ?? {};
+      // Compteur par compteur : un envoi du matin sans paiements ne masque pas le plus haut d'hier.
+      const depart = Object.fromEntries(COMPTEURS.map((m) => [m, plusGrand(plusHaut[m], envoye[m] ?? null)]));
+      plusHaut = Object.fromEntries(COMPTEURS.map((m) => [m, plusGrand(depart[m], actuel[m])]));
+      const ecarts = Object.fromEntries(
+        COMPTEURS.filter((m) => depart[m] !== null && actuel[m] !== null).map((m) => [m, Math.max(actuel[m] - depart[m], 0)]),
+      );
+      if (!Object.values(ecarts).some((n) => n > 0)) return [];
+      return [{
+        id: `${cleJour}@${COMPTEURS.map((m) => actuel[m] ?? "").join("/")}`,
+        date: r.releve,
+        nom: "assets-jour",
+        chemin: `/assets/${r.site.toLowerCase().replace(/[^a-z]/g, "")}`,
+        montant: null,
+        devise: "USD",
+        details: { pack: r.pack, site: r.site, ...ecarts },
+      }];
+    });
   });
 }
 
@@ -225,5 +289,8 @@ if (lanceDirectement(import.meta.url)) {
   }
   const journal = join(dossierDonnees, "envoyes-assets.json");
   const texte = readFileSync(fichier, "utf8");
-  await envoyerPartout((deja) => ventesAssets(texte, deja), journal);
+  // Le relevé écrit l'historique des compteurs à côté de la base des ventes.
+  const cheminHistorique = join(dirname(fichier), "compteurs-historique.csv");
+  const historique = existsSync(cheminHistorique) ? readFileSync(cheminHistorique, "utf8") : "";
+  await envoyerPartout((deja) => [...ventesAssets(texte, deja), ...compteursAssets(historique, deja)], journal);
 }
