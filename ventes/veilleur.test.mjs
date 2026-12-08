@@ -26,6 +26,14 @@ test("un relevé d'hier ou absent compte comme manquant", () => {
   assert.deepEqual(manquants, ["Amazon Partenaires", "ventes Asset Company"]);
 });
 
+test("ventes 3D relevées chaque semaine : 6 jours suffisent, 7 jours ou une date future manquent", () => {
+  const ventes = (dateVentes) =>
+    relevesManquants({ maintenant: MAINTENANT, dateAmazon: JOUR, dateVentes, commitsSoluce: [SOLUCE_DU_JOUR] });
+  assert.deepEqual(ventes("2026-11-30"), []);
+  assert.deepEqual(ventes("2026-11-29"), ["ventes Asset Company"]);
+  assert.deepEqual(ventes("2026-12-07"), ["ventes Asset Company"]);
+});
+
 test("la soluce d'hier ou un autre commit du jour ne suffit pas", () => {
   const commits = [
     { date: "2026-12-05T12:36:27+01:00", sujet: "feat: soluce du jour (automatique) : chapitre-1" },

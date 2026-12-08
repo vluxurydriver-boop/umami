@@ -25,6 +25,15 @@ test("relevé du jour déjà fait : Claude n'est pas appelé", () => {
   assert.equal(decider({ maintenant: MAINTENANT, dateReleve: JOUR, essais: [] }).partir, false);
 });
 
+test("une fois par semaine : rien ne part 6 jours après le relevé, il repart le 7e jour", () => {
+  const partir = (dateReleve) => decider({ maintenant: MAINTENANT, dateReleve, essais: [], tousLes: 7 }).partir;
+  assert.equal(partir(JOUR), false);
+  assert.equal(partir("2026-11-25"), false);
+  assert.equal(partir("2026-11-24"), true);
+  assert.equal(partir(null), true);
+  assert.equal(partir("illisible"), true);
+});
+
 test("pas deux essais en moins d'une heure, ni plus de 3 par jour", () => {
   const partir = (essais) => decider({ maintenant: MAINTENANT, dateReleve: null, essais }).partir;
   assert.equal(partir([ilYA(59)]), false);
@@ -75,6 +84,16 @@ test("codes pour les lanceurs : 0 puis 2 (essai trop récent)", (t) => {
   assert.equal(lancer(), 0);
   assert.equal(JSON.parse(readFileSync(essais, "utf8")).length, 1);
   assert.equal(lancer(), 2);
+});
+
+test("--tous-les 7 : un relevé de 3 jours suffit (code 2) ; une valeur invalide est refusée", (t) => {
+  const { releve, essais } = dossier(t);
+  writeFileSync(releve, JSON.stringify({ date: "2026-11-28" }));
+  assert.equal(principal([releve, essais, "--tous-les", "7"], MAINTENANT), 2);
+  assert.equal(principal([releve, essais], MAINTENANT), 0);
+  assert.throws(() => principal([releve, essais, "--tous-les", "0"], MAINTENANT), /nombre entier/);
+  assert.throws(() => principal([releve, essais, "--tous-les"], MAINTENANT), /nombre entier/);
+  assert.throws(() => principal([releve, essais, "--tous-le", "7"], MAINTENANT), /option inconnue : --tous-le 7/);
 });
 
 test("relevé du jour présent : code 2 et aucun essai compté", (t) => {

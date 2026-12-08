@@ -1,5 +1,5 @@
 // Veilleur des relevés automatiques (tâche Windows « Veilleur releves », 20 h, après le dernier essai de 18 h 55).
-// Vérifie que les 3 relevés du jour ont réussi, puis prévient Sentry (projet « releves », surveillance « releves-du-jour ») :
+// Vérifie les 3 relevés (Amazon et soluce : du jour ; ventes 3D : de moins de 7 jours), puis prévient Sentry (projet « releves », surveillance « releves-du-jour ») :
 // - tout est là : check-in « ok » ;
 // - un relevé manque : check-in « error » + une erreur Sentry qui nomme les relevés manquants (e-mail) ;
 // - le veilleur ne passe pas (PC éteint, tâche cassée) : Sentry alerte seul, faute de check-in.
@@ -10,7 +10,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { jourParis } from "./depart.mjs";
+import { jourParis, joursEntre } from "./depart.mjs";
 import { lanceDirectement } from "./lance_directement.mjs";
 
 const ICI = dirname(fileURLToPath(import.meta.url));
@@ -20,6 +20,8 @@ const DEPOT_SOLUCE = "D:/Projets/gta-inside-site";
 const MARQUE_SOLUCE = "soluce du jour (automatique)";
 const FICHIER_DSN = join(ICI, "donnees", "sentry-dsn.txt");
 const SURVEILLANCE = "releves-du-jour";
+// Ventes 3D relevées une fois par semaine : même valeur que « --tous-les » dans lancer_releve.cmd (dépôt des packs 3D).
+export const VENTES_TOUS_LES = 7;
 // Même horaire que la tâche Windows ; 60 min de marge avant que Sentry crie « manqué ».
 const REGLAGE_SURVEILLANCE = {
   schedule: { type: "crontab", value: "0 20 * * *" },
@@ -30,12 +32,13 @@ const REGLAGE_SURVEILLANCE = {
   recovery_threshold: 1,
 };
 
-/** Liste les relevés du jour qui manquent. `commitsSoluce` : [{ date: ISO, sujet }]. */
+/** Liste les relevés qui manquent (Amazon et soluce : du jour ; ventes 3D : de la semaine). `commitsSoluce` : [{ date: ISO, sujet }]. */
 export function relevesManquants({ maintenant, dateAmazon, dateVentes, commitsSoluce }) {
   const jour = jourParis(maintenant);
   const manquants = [];
   if (dateAmazon !== jour) manquants.push("Amazon Partenaires");
-  if (dateVentes !== jour) manquants.push("ventes Asset Company");
+  const ageVentes = joursEntre(dateVentes, jour);
+  if (!(ageVentes >= 0 && ageVentes < VENTES_TOUS_LES)) manquants.push("ventes Asset Company");
   const soluce = commitsSoluce.some(
     ({ date, sujet }) => sujet.includes(MARQUE_SOLUCE) && jourParis(new Date(date)) === jour,
   );

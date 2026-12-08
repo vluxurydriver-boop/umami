@@ -32,10 +32,11 @@ Copie d'Umami (stats.vllvapps.fr) pour les sites de VLLV Apps. Le code d'Umami l
 
 ## Départ des relevés (`ventes/depart.mjs`)
 
-- Bug : Claude appelé alors que le relevé du jour existe, ou plus de 3 fois par jour.
+- Bug : Claude appelé alors que le relevé est encore valable (du jour pour Amazon ; de moins de 7 jours pour les ventes 3D, `--tous-les 7`), ou plus de 3 fois par jour.
+- Bug : `--tous-les 7` du lanceur des ventes 3D et `VENTES_TOUS_LES` du veilleur qui divergent (le veilleur alerterait à tort, ou jamais).
 - Bug : un lanceur qui s'arrête sur une erreur sans prévenir. Les tâches passent par `conhost --headless`, qui rend toujours 0 : le code affiché par Windows ne prouve rien.
 - Bug : un test qui dépend de l'heure du PC (les relevés ne partent qu'entre 6 h et 23 h).
-- Limite connue : un envoi d'assets raté n'est retenté qu'au relevé réussi suivant. Amazon renvoie seul, sans rouvrir la page, tant que son dernier relevé est là.
+- Envois ratés : Amazon et les ventes 3D renvoient seuls à chaque départ refusé (code 2), sans rouvrir la page ni rappeler Claude, tant que leur dernier relevé est là.
 
 ## Relevé Amazon par script (`ventes/amazon_lecteur.mjs`)
 
