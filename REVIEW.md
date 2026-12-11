@@ -41,6 +41,10 @@ Copie d'Umami (stats.vllvapps.fr) pour les sites de VLLV Apps. Le code d'Umami l
 ## Relevé Amazon par script (`ventes/amazon_lecteur.mjs`)
 
 - Bug : un relevé vide ou incomplet écrit comme réussi (le veilleur ne préviendrait plus). Le tableau tous codes exige au moins un jour et la ligne « Affichage de 1 - N articles ».
+- Bug : croire la session ouverte parce que l'adresse est celle de la page Gains : Amazon l'affiche un instant avant de renvoyer vers sa connexion (10/12/2026). Attendre le tableau, pas l'adresse (`attendreTableau`).
+- Bug : ouvrir Chrome sans fenêtre (headless) : Amazon redemande le mot de passe (08 au 11/12/2026). Le relevé ouvre une vraie fenêtre, placée hors de l'écran.
+- Bug : la fenêtre du relevé qui prend le clavier (mesuré le 11/12/2026, lancement depuis une appli au premier plan) : elle est réduite dès l'ouverture, et une réduction ratée ne doit ni bloquer le relevé ni laisser Chrome ouvert (le profil resterait verrouillé).
+- Décision : ne jamais maquiller l'identité du navigateur (user agent) pour passer : ce serait contourner l'anti-robot d'Amazon.
 - Bug : lire les lignes cachées du tableau (« Aucune donnée », « pas en mesure », « session expirée » sont toujours dans la page) ; seules les lignes visibles comptent.
 - Décision : tout ou rien. Un code illisible fait échouer le relevé entier ; le relevé suivant couvre 30 jours.
 - Décision : « Aucune donnée trouvée » par code est normal (Amazon masque le détail quand le trafic est faible).

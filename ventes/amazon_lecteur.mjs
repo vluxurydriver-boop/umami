@@ -15,15 +15,41 @@ const ICI = dirname(fileURLToPath(import.meta.url));
 export const PROFIL = join(ICI, "donnees", "chrome-amazon");
 export const PAGE_GAINS = "https://partenaires.amazon.fr/p/reporting/earnings";
 
-export function ouvrir({ visible }) {
-  mkdirSync(PROFIL, { recursive: true });
-  return chromium.launchPersistentContext(PROFIL, {
+/**
+ * Toujours un vrai Chrome à fenêtre : sans fenêtre (headless), Amazon redemande le mot de passe
+ * (vu du 08 au 11/12/2026). Hors connexion, la fenêtre s'ouvre hors de l'écran. Le profil garde la dernière
+ * position : la connexion force donc 0,0, sinon sa fenêtre resterait presque entièrement hors de l'écran.
+ * L'identité du navigateur n'est jamais maquillée : ce serait contourner l'anti-robot d'Amazon.
+ */
+export function optionsChrome({ visible }) {
+  return {
     channel: "chrome",
-    headless: !visible,
+    headless: false,
+    args: [visible ? "--window-position=0,0" : "--window-position=-3000,-3000"],
     viewport: { width: 1400, height: 1000 },
     locale: "fr-FR",
     timezoneId: "Europe/Paris",
-  });
+  };
+}
+
+export async function ouvrir({ visible }) {
+  mkdirSync(PROFIL, { recursive: true });
+  const navigateur = await chromium.launchPersistentContext(PROFIL, optionsChrome({ visible }));
+  // Une réduction ratée ne bloque pas le relevé (la fenêtre reste hors écran), et le navigateur reste à fermer par l'appelant.
+  if (!visible) await reduire(navigateur).catch((erreur) => console.log(`fenêtre non réduite : ${erreur.message}`));
+  return navigateur;
+}
+
+/** Réduit la fenêtre hors écran dans la barre des tâches : elle rend le clavier à la fenêtre d'avant (mesuré le 11/12/2026). */
+async function reduire(navigateur) {
+  const page = navigateur.pages()[0] ?? (await navigateur.newPage());
+  const session = await navigateur.newCDPSession(page);
+  try {
+    const { windowId } = await session.send("Browser.getWindowForTarget");
+    await session.send("Browser.setWindowBounds", { windowId, bounds: { windowState: "minimized" } });
+  } finally {
+    await session.detach();
+  }
 }
 
 /** Vrai si Amazon montre sa page de connexion au lieu du tableau. */
@@ -31,7 +57,33 @@ export function pageDeConnexion(adresse) {
   return /\/ap\/signin|\/ap\/mfa|\/ap\/cvf/.test(adresse);
 }
 
+/**
+ * Où en est la page Gains. L'adresse seule ne prouve rien : elle vaut un instant la page Gains avant qu'Amazon
+ * renvoie vers sa connexion (vu le 10/12/2026). Seul le tableau affiché prouve que la session tient.
+ */
+export function etatPageGains({ adresse, tableauVisible }) {
+  if (pageDeConnexion(adresse)) return "connexion";
+  return tableauVisible ? "tableau" : "attente";
+}
+
 const ATTENTE_CONNEXION_MS = 10 * 60_000;
+const ATTENTE_PAGE_MS = 60_000;
+const DECONNECTE = "Amazon déconnecté (relancer : node ventes/amazon_lecteur.mjs --connexion)";
+
+const enteteTableau = (page) => page.locator("table th", { hasText: "Clics" }).first();
+
+/** Attend le tableau Gains ; s'arrête dès qu'Amazon demande la connexion, sans attendre la fin du délai. */
+async function attendreTableau(page, delaiMs = ATTENTE_PAGE_MS) {
+  const limite = Date.now() + delaiMs;
+  for (;;) {
+    const tableauVisible = await enteteTableau(page).isVisible().catch(() => false);
+    const etat = etatPageGains({ adresse: page.url(), tableauVisible });
+    if (etat === "tableau") return;
+    if (etat === "connexion") throw new Error(DECONNECTE);
+    if (Date.now() >= limite) throw new Error(`tableau Gains absent après ${delaiMs / 1000} s (adresse : ${page.url().split("?")[0]})`);
+    await page.waitForTimeout(500);
+  }
+}
 
 /** Noms (jamais les valeurs) des cookies Amazon gardés après fermeture : montre si « Rester connecté » a pris. */
 async function cookiesDurables(navigateur) {
@@ -48,7 +100,8 @@ async function connexion(dossier) {
     const page = navigateur.pages()[0] ?? (await navigateur.newPage());
     await page.goto(PAGE_GAINS);
     console.log("Connecte-toi dans la fenêtre (cocher « Rester connecté ») ; elle se fermera seule sur le tableau Gains.");
-    await page.waitForURL((adresse) => adresse.href.startsWith(PAGE_GAINS), { timeout: ATTENTE_CONNEXION_MS });
+    // Le tableau lui-même, pas l'adresse : la fenêtre se fermait avant que Valentin ait pu se connecter.
+    await enteteTableau(page).waitFor({ timeout: ATTENTE_CONNEXION_MS });
     console.log(`connecté ; cookies durables : ${(await cookiesDurables(navigateur)).join(", ")}`);
     if (dossier) await capturer(page, dossier);
   } finally {
@@ -70,15 +123,17 @@ async function capturer(page, dossier) {
   console.log(`${commandes.length} commandes notées dans ${dossier}`);
 }
 
-/** Capture de réglage sans fenêtre : vérifie aussi que la connexion tient d'une fois sur l'autre. */
+/** Capture de réglage, fenêtre hors écran : capture même si le tableau a changé, c'est à ça qu'elle sert. */
 async function explorer(dossier) {
   const navigateur = await ouvrir({ visible: false });
   try {
     const page = navigateur.pages()[0] ?? (await navigateur.newPage());
-    await page.goto(PAGE_GAINS, { waitUntil: "domcontentloaded" });
-    await page.waitForTimeout(3000);
+    await page.goto(PAGE_GAINS, { waitUntil: "domcontentloaded", timeout: ATTENTE_PAGE_MS });
+    await attendreTableau(page).catch((erreur) => {
+      if (erreur.message === DECONNECTE) throw erreur;
+      console.log(`${erreur.message} : capture quand même`);
+    });
     console.log(`adresse : ${page.url().split("?")[0]}`);
-    if (pageDeConnexion(page.url())) throw new Error("Amazon déconnecté");
     await capturer(page, dossier);
   } finally {
     await navigateur.close();
@@ -87,7 +142,6 @@ async function explorer(dossier) {
 
 export const CODES = ["cadeaufute-21", "gtainside01-21", "vlmedia0d-21"];
 const PAUSE_MAJ_MS = 4000;
-const ATTENTE_PAGE_MS = 60_000;
 
 /**
  * Contrôle un tableau lu : en-tête Amazon attendue, et toutes les lignes annoncées lues
@@ -168,8 +222,7 @@ async function releve(cheminSortie, maintenant = new Date()) {
   try {
     const page = navigateur.pages()[0] ?? (await navigateur.newPage());
     await page.goto(PAGE_GAINS, { waitUntil: "domcontentloaded", timeout: ATTENTE_PAGE_MS });
-    if (pageDeConnexion(page.url())) throw new Error("Amazon déconnecté (relancer : node ventes/amazon_lecteur.mjs --connexion)");
-    await page.locator("table th", { hasText: "Clics" }).first().waitFor({ timeout: ATTENTE_PAGE_MS });
+    await attendreTableau(page);
     await grouperParDate(page);
     // 30 jours tiennent sur une page de 100 lignes ; le contrôle des lignes annoncées vérifie qu'aucune ne manque.
     await page.selectOption("select#ac-report-overview-tbl-rowlimit", "100", { force: true });
