@@ -18,7 +18,7 @@ export function jourParis(date) {
   return new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Paris" }).format(date);
 }
 
-function heureParis(date) {
+export function heureParis(date) {
   return Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Paris", hour: "2-digit", hourCycle: "h23" }).format(date));
 }
 

@@ -58,3 +58,6 @@ Copie d'Umami (stats.vllvapps.fr) pour les sites de VLLV Apps. Le code d'Umami l
 - Bug : la date du dernier relevé réussi perdue après un essai raté (le lanceur efface le relevé avant chaque essai) : la mémoire garde la plus récente, date future écartée.
 - Bug : la soluce cherchée dans la seule copie locale du dépôt GTA : depuis le 08/12 elle est commitée par GitHub Actions, lire origin/main après un fetch.
 - Bug : un envoi raté non nommé dans le journal (« fetch failed » seul ne dit pas lequel).
+- Bug : deux tâches Windows qui écrivent dans le même journal par `>>` : la 2e ne démarre pas (fichier verrouillé), et un veilleur qui ne démarre pas déclenche une fausse alerte « manqué ». Le passage horaire `--etat` (tâche « Etat releves ») a son propre journal, `donnees/journal-etat.txt` (11/12/2026).
+- Bug : avec `--etat`, un relevé déjà en retard (raté la veille) affiché « en attente » : seul un relevé dû aujourd'hui l'est (fait hier pour Amazon et la soluce, il y a 7 jours pile pour les ventes).
+- Bug : `--etat` qui touche à Sentry (check-in ou erreur) : il ne sert qu'à l'affichage, l'alerte reste au passage de 20 h.

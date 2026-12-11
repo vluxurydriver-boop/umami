@@ -3,15 +3,18 @@
 // - tout est là : check-in « ok » ;
 // - un relevé manque : check-in « error » + une erreur Sentry qui nomme les relevés manquants (e-mail) ;
 // - le veilleur ne passe pas (PC éteint, tâche cassée) : Sentry alerte seul, faute de check-in.
-// Il envoie aussi à PostHog l'événement « releves-etat » (date du dernier relevé de chaque sorte), lu par le tableau « Suivi VLLV ».
+// Il envoie aussi à PostHog l'événement « releves-etat » (date du dernier relevé de chaque sorte), lu par la page de suivi.
+// Avec --etat (tâche Windows « Etat releves », chaque heure de 7 h 45 à 19 h 45) : l'événement PostHog seul, sans Sentry,
+// pour que la page suive les relevés dans la journée ; avant 20 h, un relevé dû aujourd'hui et pas encore fait est « en attente ».
+// Son journal (donnees/journal-etat.txt) n'est pas celui du veilleur : deux « >> » sur un même fichier, et le 2e ne démarre pas.
 // Adresse d'envoi Sentry (DSN) : ventes/donnees/sentry-dsn.txt, hors git (dépôt public).
-// Usage : node ventes/veilleur.mjs [--essai]   (--essai : affiche le bilan sans rien envoyer)
+// Usage : node ventes/veilleur.mjs [--etat] [--essai]   (--essai : affiche le bilan sans rien envoyer)
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { jourParis, joursEntre } from "./depart.mjs";
+import { heureParis, jourParis, joursEntre } from "./depart.mjs";
 import { lanceDirectement } from "./lance_directement.mjs";
 import { chargeEvenement, posterChargePosthog } from "./posthog.mjs";
 
@@ -50,6 +53,24 @@ export function relevesManquants({ maintenant, dateAmazon, dateVentes, commitsSo
   return manquants;
 }
 
+// Heure du veilleur : avant, les essais horaires du jour ne sont pas finis (derniers : Amazon 18 h 55, ventes 18 h 37).
+export const HEURE_VEILLEUR = 20;
+const SORTES = { "Amazon Partenaires": "amazon", "soluce GTA du jour": "soluce", "ventes Asset Company": "ventes" };
+
+/**
+ * Passage « --etat » : avant 20 h à Paris, un relevé dû aujourd'hui est « en attente » (fait hier pour Amazon et la soluce,
+ * il y a 7 jours pile pour les ventes). Un relevé déjà en retard reste manquant ; à partir de 20 h, tout ce qui manque manque.
+ */
+export function repartir(manquants, maintenant, derniers) {
+  if (heureParis(maintenant) >= HEURE_VEILLEUR) return { manquants, enAttente: [] };
+  const jour = jourParis(maintenant);
+  const duAujourdhui = (nom) => {
+    const sorte = SORTES[nom];
+    return joursEntre(derniers?.[sorte], jour) === (sorte === "ventes" ? VENTES_TOUS_LES : 1);
+  };
+  return { manquants: manquants.filter((nom) => !duAujourdhui(nom)), enAttente: manquants.filter(duAujourdhui) };
+}
+
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const dateOuRien = (texte) => (typeof texte === "string" && DATE.test(texte) ? texte : null);
 
@@ -83,12 +104,17 @@ export function fusionnerDerniers(notes, lus, jour) {
 }
 
 /** Événement PostHog « releves-etat » : ce que le tableau « Suivi VLLV » affiche dans son bloc État. */
-export function chargeEtat({ maintenant, derniers, manquants }) {
+export function chargeEtat({ maintenant, derniers, manquants, enAttente = [] }) {
   return chargeEvenement({
     nom: "releves-etat",
     emetteur: "veilleur-releves",
     horodatage: maintenant.toISOString(),
-    proprietes: { ...derniers, a_l_heure: Object.keys(derniers).length - manquants.length, manquants: manquants.join(", ") || "aucun" },
+    proprietes: {
+      ...derniers,
+      a_l_heure: Object.keys(derniers).length - manquants.length - enAttente.length,
+      manquants: manquants.join(", ") || "aucun",
+      en_attente: enAttente.join(", ") || "aucun",
+    },
   });
 }
 
@@ -202,14 +228,33 @@ function erreur(dsn, manquants, jour) {
 export async function principal(argumentsLigne, maintenant = new Date()) {
   const jour = jourParis(maintenant);
   const lus = { dateAmazon: dateDuReleve(RELEVE_AMAZON), dateVentes: dateDuReleve(RELEVE_VENTES), commitsSoluce: commitsSoluce() };
-  const manquants = relevesManquants({ maintenant, ...lus });
+  const etatSeul = argumentsLigne.includes("--etat");
+  const tous = relevesManquants({ maintenant, ...lus });
   const derniers = fusionnerDerniers(lireMemoire(), derniersReleves(lus), jour);
-  const etat = chargeEtat({ maintenant, derniers, manquants });
-  const bilan = manquants.length === 0 ? "les 3 relevés sont faits" : `manquent : ${manquants.join(", ")}`;
-  console.log(`${maintenant.toISOString()} veilleur ${jour} : ${bilan}`);
+  const { manquants, enAttente } = etatSeul ? repartir(tous, maintenant, derniers) : { manquants: tous, enAttente: [] };
+  const etat = chargeEtat({ maintenant, derniers, manquants, enAttente });
+  const bilan =
+    tous.length === 0 ? "les 3 relevés sont faits" : enAttente.length > 0 ? `en attente : ${enAttente.join(", ")}` : `manquent : ${manquants.join(", ")}`;
+  console.log(`${maintenant.toISOString()} veilleur${etatSeul ? " (état)" : ""} ${jour} : ${bilan}`);
   if (argumentsLigne.includes("--essai")) {
     console.log(`PostHog recevrait : ${JSON.stringify(etat.properties)}`);
     return manquants.length === 0 ? 0 : 3;
+  }
+  if (etatSeul) {
+    // Affichage seul : ni check-in ni erreur Sentry (l'alerte reste au passage de 20 h). Chaque échec est nommé au journal.
+    const rates = [];
+    try {
+      await posterChargePosthog(etat, "l'état des relevés");
+    } catch ({ message, cause }) {
+      rates.push(`PostHog : ${message}${cause?.code ? ` (${cause.code})` : ""}`);
+    }
+    try {
+      writeFileSync(MEMOIRE, JSON.stringify(derniers, null, 1));
+    } catch (probleme) {
+      rates.push(`mémoire des relevés : ${probleme.message}`);
+    }
+    if (rates.length > 0) throw new Error(rates.join(" ; "));
+    return 0;
   }
   const dsn = lireDsn(readFileSync(FICHIER_DSN, "utf8"));
   // Le check-in part même si l'erreur détaillée ou PostHog échoue : c'est lui qui déclenche l'alerte.
@@ -242,7 +287,8 @@ if (lanceDirectement(import.meta.url)) {
     })
     .catch((probleme) => {
       // Chaque envoi refusé est nommé. Panne avant les envois ou check-in raté : Sentry alertera seul à 21 h. PostHog raté : le tableau garde l'état précédent.
-      console.error(`Veilleur en échec : ${probleme.message}`);
+      const qui = process.argv.includes("--etat") ? "État des relevés (affichage seul, sans alerte)" : "Veilleur";
+      console.error(`${qui} en échec : ${probleme.message}`);
       process.exitCode = 1;
     });
 }
