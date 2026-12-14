@@ -257,7 +257,7 @@ export const journalPosthog = (journalUmami) => journalUmami.replace(/\.json$/, 
 
 /**
  * Envoie à Umami puis à PostHog, chacun avec son journal : un journal PostHog vide reprend tout l'historique.
- * `fabrique(idsDejaEnvoyes)` donne les ventes à envoyer à une destination (les assets dépendent du journal).
+ * `fabrique(idsDejaEnvoyes)` donne les ventes à envoyer à une destination (les assets et les jours Amazon dépendent du journal).
  * Un échec d'une destination n'empêche pas l'autre ; il est relancé à la fin pour que la tâche échoue.
  */
 export async function envoyerPartout(fabrique, journalUmami, { fetch = globalThis.fetch } = {}) {

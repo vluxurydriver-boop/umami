@@ -14,6 +14,7 @@ Copie d'Umami (stats.vllvapps.fr) pour les sites de VLLV Apps. Le code d'Umami l
 
 - `ventes/` : envoi des ventes (assets, Amazon) au site « Ventes ».
 - Le dépôt est public : jamais de vente, de journal ni de secret commité (`ventes/donnees/` est ignoré).
+- Les tâches Windows lancent `ventes/` depuis la copie de travail : une modification en cours tourne déjà au relevé suivant, avant toute relecture (vu le 14/12/2026).
 
 ## Limites connues (ne pas signaler)
 
@@ -51,6 +52,15 @@ Copie d'Umami (stats.vllvapps.fr) pour les sites de VLLV Apps. Le code d'Umami l
 - Décision : aucun mot de passe dans le code ; Valentin se connecte dans le profil `ventes/donnees/chrome-amazon` (hors git). Ne jamais lire le JSON interne ni le jeton d'Amazon.
 - `ventes/` est exclu du workspace pnpm (`pnpm-workspace.yaml`) : son `package.json` sinon casse `--frozen-lockfile` sur Vercel et Docker.
 - `.vercelignore` et `.dockerignore` excluent `ventes/` : Vercel CLI ignore `.gitignore`, le profil Chrome connecté partirait à chaque envoi. Tout nouveau fichier privé hors git doit y être couvert.
+
+## Envoi des jours Amazon (`ventes/amazon.mjs`)
+
+- Bug : un jour dont Amazon masque un chiffre (`-`) qui ne part pas, ou un chiffre affiché plus tard qui ne part jamais : la page de suivi garderait un faux 0. Les chiffres affichés partent sous l'identifiant `…:tous:partiel@clics/commandes/expédiés/gains` (ce qui est déjà compté), puis chaque chiffre qui s'affiche fait partir l'écart (14/12/2026).
+- Bug : un chiffre compté deux fois, ou un écart négatif ramené à 0, entre ces envois : la page de suivi additionne les envois d'un même jour.
+- Bug : un jour écarté parce qu'il n'a ni clic ni commande, alors qu'il porte une expédition ou un retour (gain ou expédiés négatifs).
+- Décisions : un jour parti en entier n'est plus corrigé (d'où le délai de 2 jours) ; un jour incomplet ne repart que si un nouveau chiffre s'affiche ; le détail par code attend le gain.
+- Limites : une ligne qu'Amazon retire du tableau après un envoi incomplet garde ses chiffres ; Umami n'enregistre qu'un revenu positif (`saveEvent.ts`), un retour n'y est donc pas déduit, contrairement à PostHog et à la page de suivi ; le détail par code part une seule fois, dès que son gain s'affiche, même si un autre de ses chiffres est encore masqué (personne ne l'additionne aujourd'hui).
+- Jamais vu en vrai (14/12/2026) : un chiffre masqué ou négatif dans le tableau par jour. Les cas sont simulés ; un signe moins typographique ou des parenthèses seraient lus comme masqués.
 
 ## Veilleur (`ventes/veilleur.mjs`)
 
