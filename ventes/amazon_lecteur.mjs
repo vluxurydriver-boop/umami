@@ -140,7 +140,7 @@ async function explorer(dossier) {
   }
 }
 
-export const CODES = ["cadeaufute-21", "gtainside01-21", "vlmedia0d-21"];
+export const CODES = ["cadeaufute-21", "gtainside01-21", "vlmedia0d-21", "pokeinside-21"];
 const PAUSE_MAJ_MS = 4000;
 
 /**
