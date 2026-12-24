@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { envoyerPartout, journalPosthog } from "./envoi.mjs";
+import { envoyerNouveautes } from "./envoi.mjs";
 import { chargePosthog, uuidDe } from "./posthog.mjs";
 
 const vente = (id, montant = 1.5) => ({ id, date: "2026-12-01", nom: "vente-asset", chemin: "/assets/itchio", montant, devise: "USD", details: { pack: "P", ventes: 1 } });
@@ -32,33 +32,22 @@ test("l'identifiant PostHog est un UUID stable tiré de l'id de la vente", () =>
   assert.match(uuidDe("a"), /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 });
 
-test("un journal PostHog vide reprend l'historique déjà envoyé à Umami", async () => {
-  const d = dossier();
-  const journal = join(d, "envoyes-x.json");
+test("seules les ventes absentes du journal partent, et y entrent", async () => {
+  const journal = join(dossier(), "envoyes-x.json");
   writeFileSync(journal, JSON.stringify(["a"]));
   const adresses = [];
-  const fetchFaux = async (url) => { adresses.push(url); return reponseOk; };
-  const bilan = await envoyerPartout(() => [vente("a"), vente("b")], journal, { fetch: fetchFaux });
-  assert.equal(bilan.umami.envoyees, 1);
-  assert.equal(bilan.posthog.envoyees, 2);
-  assert.deepEqual(JSON.parse(readFileSync(journalPosthog(journal), "utf8")).sort(), ["a", "b"]);
-  assert.equal(adresses.filter((u) => u.includes("posthog")).length, 2);
-});
-
-test("PostHog en panne n'empêche pas l'envoi à Umami, mais fait échouer la tâche", async () => {
-  const d = dossier();
-  const journal = join(d, "envoyes-x.json");
-  const fetchFaux = async (url) => (url.includes("posthog") ? { ok: false, status: 503, text: async () => "panne" } : reponseOk);
-  await assert.rejects(envoyerPartout(() => [vente("a")], journal, { fetch: fetchFaux }), /PostHog a refusé a : 503/);
-  assert.deepEqual(JSON.parse(readFileSync(journal, "utf8")), ["a"]);
-  assert.deepEqual(JSON.parse(readFileSync(journalPosthog(journal), "utf8")), []);
-});
-
-test("chaque destination calcule ses ventes avec son propre journal", async () => {
-  const d = dossier();
-  const journal = join(d, "envoyes-x.json");
-  writeFileSync(journal, JSON.stringify(["deja-umami"]));
   const vus = [];
-  await envoyerPartout((deja) => { vus.push(deja); return []; }, journal, { fetch: async () => reponseOk });
-  assert.deepEqual(vus, [["deja-umami"], []]);
+  const fetchFaux = async (url) => { adresses.push(url); return reponseOk; };
+  const bilan = await envoyerNouveautes((deja) => { vus.push(deja); return [vente("a"), vente("b")]; }, journal, { fetch: fetchFaux });
+  assert.equal(bilan.envoyees, 1);
+  assert.deepEqual(vus, [["a"]]);
+  assert.deepEqual(adresses, ["https://eu.i.posthog.com/i/v0/e/"]);
+  assert.deepEqual(JSON.parse(readFileSync(journal, "utf8")), ["a", "b"]);
+});
+
+test("PostHog en panne fait échouer la tâche, sans noter la vente", async () => {
+  const journal = join(dossier(), "envoyes-x.json");
+  const fetchFaux = async () => ({ ok: false, status: 503, text: async () => "panne" });
+  await assert.rejects(envoyerNouveautes(() => [vente("a")], journal, { fetch: fetchFaux }), /PostHog a refusé a : 503/);
+  assert.deepEqual(JSON.parse(readFileSync(journal, "utf8")), []);
 });

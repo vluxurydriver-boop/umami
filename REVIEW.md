@@ -1,8 +1,8 @@
 # REVIEW.md — vllv-stats
 
-Copie d'Umami (stats.vllvapps.fr) pour les sites de VLLV Apps. Le code d'Umami lui-même n'est pas relu : seul ce qu'on ajoute l'est.
+Seul `ventes/` sert et se relit. Le reste est la copie d'Umami, coupé le 24/12/2026.
 
-- `ventes/` : envoi des ventes (assets, Amazon) au site « Ventes ».
+- `ventes/` : envoi des ventes (assets, Amazon) à PostHog.
 
 ## Garde-fous
 
@@ -15,10 +15,10 @@ Copie d'Umami (stats.vllvapps.fr) pour les sites de VLLV Apps. Le code d'Umami l
 
 ## Ce qui est un bug ici
 
-- Une vente envoyée deux fois à Umami (`/api/send` ne dédoublonne pas) : identifiant instable, journal écrit avant l'envoi réussi, journal perdu.
-- Une vente perdue : écartée à tort, ou notée dans le journal alors qu'Umami l'a refusée.
+- Une vente envoyée deux fois : identifiant instable, journal écrit avant l'envoi réussi, journal perdu.
+- Une vente perdue : écartée à tort, ou notée dans le journal alors que PostHog l'a refusée.
 - Un revenu compté deux fois (total du jour Amazon + détail par code) ou dans la mauvaise devise.
-- Une mauvaise date : Umami reçoit `timestamp` en secondes ; un jour décalé par le fuseau horaire.
+- Une mauvaise date : un jour décalé par le fuseau horaire.
 - Un nombre Amazon mal lu (virgule décimale, `€`, `~` estimation, `-` masqué).
 
 ## Par script
@@ -48,7 +48,7 @@ Copie d'Umami (stats.vllvapps.fr) pour les sites de VLLV Apps. Le code d'Umami l
 - Bug : un chiffre compté deux fois, ou un écart négatif ramené à 0, entre ces envois : la page de suivi additionne les envois d'un même jour.
 - Bug : un jour écarté parce qu'il n'a ni clic ni commande, alors qu'il porte une expédition ou un retour (gain ou expédiés négatifs).
 - Décisions : un jour parti en entier n'est plus corrigé (d'où le délai de 2 jours) ; un jour incomplet ne repart que si un nouveau chiffre s'affiche ; le détail par code attend le gain.
-- Limites : une ligne qu'Amazon retire du tableau après un envoi incomplet garde ses chiffres ; Umami n'enregistre qu'un revenu positif (`saveEvent.ts`), un retour n'y est donc pas déduit, contrairement à PostHog et à la page de suivi ; le détail par code part une seule fois, dès que son gain s'affiche, même si un autre de ses chiffres est encore masqué (personne ne l'additionne aujourd'hui).
+- Limites : une ligne qu'Amazon retire du tableau après un envoi incomplet garde ses chiffres ; le détail par code part une seule fois, dès que son gain s'affiche, même si un autre de ses chiffres est encore masqué (personne ne l'additionne aujourd'hui).
 - Jamais vu en vrai (14/12/2026) : un chiffre masqué ou négatif dans le tableau par jour. Les cas sont simulés ; un signe moins typographique ou des parenthèses seraient lus comme masqués.
 
 ### Veilleur (`ventes/veilleur.mjs`)
@@ -63,9 +63,9 @@ Copie d'Umami (stats.vllvapps.fr) pour les sites de VLLV Apps. Le code d'Umami l
 
 ## Décisions et limites à ne pas signaler
 
-- Une réponse d'Umami perdue après l'enregistrement (coupure réseau) laisse la vente hors du journal : elle repartira. Inhérent à `/api/send`.
-- Ventes d'assets : seul l'écart de total par jour, site et pack part. Un remboursement (total en baisse) n'est pas retiré d'Umami.
-- Compteurs d'assets (`compteursAssets`, événement `assets-jour`) : seul ce qui dépasse le plus haut cumul déjà vu ou déjà envoyé part, compteur par compteur. Voulu : une ligne Fab absente notée 0 ne fait pas repartir tout le cumul. Conséquences acceptées : une collection retirée puis remise compte 0 ; une lecture fausse vers le haut, une fois envoyée, bloque ce compteur jusqu'à ce que le vrai cumul la dépasse. Dans ce cas, retirer l'identifiant `assets-jour:…@…` fautif de `donnees/envoyes-assets.json` et de `envoyes-assets-posthog.json` (corriger l'historique seul ne suffit pas).
+- Une réponse de PostHog perdue après l'enregistrement (coupure réseau) laisse la vente hors du journal : elle repartira, avec le même `uuid`.
+- Ventes d'assets : seul l'écart de total par jour, site et pack part. Un remboursement (total en baisse) n'est pas retiré de PostHog.
+- Compteurs d'assets (`compteursAssets`, événement `assets-jour`) : seul ce qui dépasse le plus haut cumul déjà vu ou déjà envoyé part, compteur par compteur. Voulu : une ligne Fab absente notée 0 ne fait pas repartir tout le cumul. Conséquences acceptées : une collection retirée puis remise compte 0 ; une lecture fausse vers le haut, une fois envoyée, bloque ce compteur jusqu'à ce que le vrai cumul la dépasse. Dans ce cas, retirer l'identifiant `assets-jour:…@…` fautif de `donnees/envoyes-assets-posthog.json` (corriger l'historique seul ne suffit pas).
 - La lecture d'Amazon passe par le tableau affiché, pas par son JSON interne (choix voulu).
 - Les ventes d'assets sont en USD et Amazon en EUR : c'est voulu, le tableau de bord les sépare.
 

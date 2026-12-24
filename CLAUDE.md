@@ -1,6 +1,6 @@
 # vllv-stats
 
-Copie d'Umami (stats.vllvapps.fr) pour les sites de VLLV Apps. Ce qu'on y ajoute vit dans `ventes/` : les scripts qui relèvent les ventes (assets, Amazon Partenaires) et les envoient aux statistiques. Le code d'Umami lui-même ne se modifie pas ici.
+Ce qui sert vit dans `ventes/` : les scripts qui relèvent les ventes (assets, Amazon Partenaires) et les envoient à PostHog. Le reste est la copie d'Umami, coupé le 24/12/2026 (accord de Valentin) : il ne se modifie pas et ne se remet pas en ligne.
 
 ## Garde-fous
 

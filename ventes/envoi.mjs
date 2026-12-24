@@ -1,5 +1,5 @@
-// Envoie des ventes au site « Ventes » d'Umami (stats.vllvapps.fr) et à PostHog, sans doublon.
-// Ni l'un ni l'autre ne dédoublonne sûrement : un journal local par source et par destination garde l'identifiant de chaque envoi.
+// Envoie des ventes à PostHog, sans doublon.
+// PostHog ne dédoublonne pas sûrement : un journal local par source garde l'identifiant de chaque envoi.
 //
 // Usage :
 //   node ventes/envoi.mjs assets <ventes.csv>   ventes d'assets (fichier du relevé Asset Company),
@@ -12,11 +12,6 @@ import { fileURLToPath } from "node:url";
 import { lanceDirectement } from "./lance_directement.mjs";
 import { posterPosthog } from "./posthog.mjs";
 
-export const SITE_VENTES = "4c4e48f6-28a1-4065-93d1-226302899766";
-const ADRESSE = "https://stats.vllvapps.fr/api/send";
-const HOTE = "ventes.vllvapps.fr";
-// Umami écarte les robots : on se présente comme un navigateur ordinaire.
-const NAVIGATEUR = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
 export const dossierDonnees = join(dirname(fileURLToPath(import.meta.url)), "donnees");
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -154,23 +149,6 @@ export function invalide(vente) {
   return null;
 }
 
-export function charge(vente, site) {
-  const [a, m, j] = vente.date.split("-").map(Number);
-  return {
-    type: "event",
-    payload: {
-      website: site,
-      hostname: HOTE,
-      url: vente.chemin,
-      name: vente.nom,
-      language: "fr-FR",
-      screen: "1920x1080",
-      timestamp: Date.UTC(a, m - 1, j, 12) / 1000,
-      data: vente.montant === null ? { ...vente.details } : { ...vente.details, revenue: vente.montant, currency: vente.devise },
-    },
-  };
-}
-
 export function lireJournal(chemin) {
   return existsSync(chemin) ? JSON.parse(readFileSync(chemin, "utf8")) : [];
 }
@@ -185,8 +163,6 @@ function ecrireJournal(chemin, ids) {
 const VERROU_ABANDONNE_MS = 10 * 60 * 1000;
 const ATTENTE_VERROU_MS = 2 * 60 * 1000;
 const PAS_ATTENTE_MS = 25;
-// Un envoi ne dure jamais plus que la durée au-delà de laquelle un verrou passe pour abandonné.
-const DELAI_ENVOI_MS = 30 * 1000;
 
 // Un seul envoi à la fois par journal : deux relevés lancés ensemble (tâche du matin rattrapée,
 // relevé à la main) liraient le même journal et posteraient deux fois les mêmes ventes.
@@ -220,19 +196,7 @@ export function envoyer(ventes, options) {
   return avecVerrou(options.journal, () => envoyerSansVerrou(ventes, options));
 }
 
-async function posterUmami(vente, { site, adresse, fetch }) {
-  const rep = await fetch(adresse, {
-    method: "POST",
-    signal: AbortSignal.timeout(DELAI_ENVOI_MS),
-    headers: { "content-type": "application/json", "user-agent": NAVIGATEUR },
-    body: JSON.stringify(charge(vente, site)),
-  });
-  if (!rep.ok) throw new Error(`Umami a refusé ${vente.id} : ${rep.status} ${await rep.text()}`);
-  const corps = await rep.json();
-  if (corps.beep) throw new Error(`Umami a pris l'envoi de ${vente.id} pour un robot`);
-}
-
-async function envoyerSansVerrou(ventes, { journal, site = SITE_VENTES, adresse = ADRESSE, fetch = globalThis.fetch, poster = posterUmami }) {
+async function envoyerSansVerrou(ventes, { journal, fetch = globalThis.fetch }) {
   const deja = lireJournal(journal);
   ecrireJournal(journal, deja);
   const connus = new Set(deja);
@@ -245,39 +209,21 @@ async function envoyerSansVerrou(ventes, { journal, site = SITE_VENTES, adresse 
     else valides.push(v);
   }
   for (const v of valides) {
-    await poster(v, { site, adresse, fetch });
+    await posterPosthog(v, { fetch });
     connus.add(v.id);
     ecrireJournal(journal, [...connus]);
   }
   return { envoyees: valides.length, deja: ventes.length - nouvelles.length, ecartees };
 }
 
-/** Journal PostHog d'une source : à côté de celui d'Umami (envoyes-amazon.json → envoyes-amazon-posthog.json). */
-export const journalPosthog = (journalUmami) => journalUmami.replace(/\.json$/, "-posthog.json");
-
 /**
- * Envoie à Umami puis à PostHog, chacun avec son journal : un journal PostHog vide reprend tout l'historique.
- * `fabrique(idsDejaEnvoyes)` donne les ventes à envoyer à une destination (les assets et les jours Amazon dépendent du journal).
- * Un échec d'une destination n'empêche pas l'autre ; il est relancé à la fin pour que la tâche échoue.
+ * Envoie à PostHog ce que le journal ne connaît pas encore.
+ * `fabrique(idsDejaEnvoyes)` donne les ventes à envoyer (les assets et les jours Amazon dépendent du journal).
  */
-export async function envoyerPartout(fabrique, journalUmami, { fetch = globalThis.fetch } = {}) {
-  const destinations = [
-    ["umami", { journal: journalUmami, fetch }],
-    ["posthog", { journal: journalPosthog(journalUmami), fetch, poster: (v, o) => posterPosthog(v, { fetch: o.fetch }) }],
-  ];
-  const bilan = {};
-  const echecs = [];
-  for (const [nom, options] of destinations) {
-    try {
-      // Ventes calculées sous le verrou : un envoi concurrent ne peut pas changer le journal entre-temps.
-      bilan[nom] = await avecVerrou(options.journal, () => envoyerSansVerrou(fabrique(lireJournal(options.journal)), options));
-    } catch (probleme) {
-      bilan[nom] = { echec: probleme.message };
-      echecs.push(probleme);
-    }
-  }
+export async function envoyerNouveautes(fabrique, journal, { fetch = globalThis.fetch } = {}) {
+  // Ventes calculées sous le verrou : un envoi concurrent ne peut pas changer le journal entre-temps.
+  const bilan = await avecVerrou(journal, () => envoyerSansVerrou(fabrique(lireJournal(journal)), { journal, fetch }));
   console.log(JSON.stringify(bilan));
-  if (echecs.length) throw echecs[0];
   return bilan;
 }
 
@@ -287,10 +233,10 @@ if (lanceDirectement(import.meta.url)) {
     console.error("Usage : node ventes/envoi.mjs assets <ventes.csv>");
     process.exit(2);
   }
-  const journal = join(dossierDonnees, "envoyes-assets.json");
+  const journal = join(dossierDonnees, "envoyes-assets-posthog.json");
   const texte = readFileSync(fichier, "utf8");
   // Le relevé écrit l'historique des compteurs à côté de la base des ventes.
   const cheminHistorique = join(dirname(fichier), "compteurs-historique.csv");
   const historique = existsSync(cheminHistorique) ? readFileSync(cheminHistorique, "utf8") : "";
-  await envoyerPartout((deja) => [...ventesAssets(texte, deja), ...compteursAssets(historique, deja)], journal);
+  await envoyerNouveautes((deja) => [...ventesAssets(texte, deja), ...compteursAssets(historique, deja)], journal);
 }

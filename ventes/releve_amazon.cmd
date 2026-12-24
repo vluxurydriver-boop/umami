@@ -2,7 +2,7 @@
 rem Releve Amazon Partenaires du jour (tache Windows "Releve Amazon Partenaires").
 rem 1. amazon_lecteur.mjs lit la page Gains dans un Chrome reserve (profil donnees\chrome-amazon, sans Claude)
 rem    et ecrit donnees\releve-amazon.json. Amazon deconnecte : lancer "node amazon_lecteur.mjs --connexion".
-rem 2. amazon.mjs envoie les jours d'avant-hier et plus anciens au site Ventes d'Umami, sans doublon.
+rem 2. amazon.mjs envoie les jours d'avant-hier et plus anciens a PostHog, sans doublon.
 cd /d D:\Projets\vllv-stats\ventes
 if not exist donnees mkdir donnees
 rem Plusieurs departs par jour (horaires, ouverture de session, deverrouillage). depart.mjs : code 2 = rien a faire

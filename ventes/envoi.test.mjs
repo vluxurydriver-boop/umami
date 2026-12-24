@@ -3,9 +3,8 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { compteursAssets, ventesAssets, charge, envoyer, invalide } from "./envoi.mjs";
+import { compteursAssets, ventesAssets, envoyer, invalide } from "./envoi.mjs";
 
-const SITE = "4c4e48f6-28a1-4065-93d1-226302899766";
 const ENTETE_CSV = "date,pack,site,prix_usd,part_usd,detail\n";
 
 test("une vente d'asset devient un événement avec la part nette en revenu", () => {
@@ -52,18 +51,10 @@ test("une part vide ou une date illisible n'est ni envoyée ni notée", async ()
   const ventes = ventesAssets(ENTETE_CSV + "2026-11-20,Fantasy,Fab,19.99,,\n18/11/2026,Urbain,Fab,9.99,8.79,\n");
   let appels = 0;
   const fetchFaux = async () => { appels++; return { ok: true, json: async () => ({}) }; };
-  const bilan = await envoyer(ventes, { journal, site: SITE, adresse: "https://s/api/send", fetch: fetchFaux });
+  const bilan = await envoyer(ventes, { journal, fetch: fetchFaux });
   assert.equal(appels, 0);
   assert.equal(bilan.ecartees, 2);
   assert.deepEqual(JSON.parse(readFileSync(journal, "utf8")), []);
-});
-
-test("la charge porte la vraie date (midi UTC) et le revenu", () => {
-  const p = charge({ id: "x", date: "2026-11-20", nom: "vente-asset", chemin: "/assets/fab", montant: 17.59, devise: "USD", details: { pack: "Fantasy" } }, SITE);
-  assert.equal(p.type, "event");
-  assert.equal(p.payload.website, SITE);
-  assert.equal(p.payload.timestamp, Date.UTC(2026, 10, 20, 12) / 1000);
-  assert.deepEqual(p.payload.data, { pack: "Fantasy", revenue: 17.59, currency: "USD" });
 });
 
 function dossier() {
@@ -77,10 +68,10 @@ test("n'envoie que les ventes absentes du journal, et les y ajoute", async () =>
   writeFileSync(journal, JSON.stringify(["a"]));
   const appels = [];
   const fetchFaux = async (url, init) => {
-    appels.push(JSON.parse(init.body).payload.data);
+    appels.push(JSON.parse(init.body).properties);
     return { ok: true, json: async () => ({ cache: "t" }) };
   };
-  const bilan = await envoyer([vente("a"), vente("b")], { journal, site: SITE, adresse: "https://s/api/send", fetch: fetchFaux });
+  const bilan = await envoyer([vente("a"), vente("b")], { journal, fetch: fetchFaux });
   assert.equal(appels.length, 1);
   assert.deepEqual(bilan, { envoyees: 1, deja: 1, ecartees: 0 });
   assert.deepEqual(JSON.parse(readFileSync(journal, "utf8")), ["a", "b"]);
@@ -89,25 +80,19 @@ test("n'envoie que les ventes absentes du journal, et les y ajoute", async () =>
 test("un refus du serveur arrête l'envoi sans noter la vente", async () => {
   const journal = join(dossier(), "envoyes.json");
   const fetchFaux = async () => ({ ok: false, status: 400, text: async () => "Website not found." });
-  await assert.rejects(envoyer([vente("a")], { journal, site: SITE, adresse: "https://s/api/send", fetch: fetchFaux }), /400/);
+  await assert.rejects(envoyer([vente("a")], { journal, fetch: fetchFaux }), /400/);
   assert.deepEqual(JSON.parse(readFileSync(journal, "utf8")), []);
-});
-
-test("une réponse « robot » compte comme un échec", async () => {
-  const journal = join(dossier(), "envoyes.json");
-  const fetchFaux = async () => ({ ok: true, json: async () => ({ beep: "boop" }) });
-  await assert.rejects(envoyer([vente("a")], { journal, site: SITE, adresse: "https://s/api/send", fetch: fetchFaux }), /robot/);
 });
 
 test("deux envois lancés en même temps ne postent chaque vente qu'une fois", async () => {
   const journal = join(dossier(), "envoyes.json");
   const appels = [];
   const fetchLent = async (url, init) => {
-    appels.push(JSON.parse(init.body).payload.data);
+    appels.push(JSON.parse(init.body).properties);
     await new Promise((fin) => setTimeout(fin, 50));
     return { ok: true, json: async () => ({ cache: "t" }) };
   };
-  const options = { journal, site: SITE, adresse: "https://s/api/send", fetch: fetchLent };
+  const options = { journal, fetch: fetchLent };
   await Promise.all([envoyer([vente("a"), vente("b")], options), envoyer([vente("a"), vente("b")], options)]);
   assert.equal(appels.length, 2);
   assert.deepEqual(JSON.parse(readFileSync(journal, "utf8")).sort(), ["a", "b"]);
@@ -120,7 +105,7 @@ test("un verrou abandonné depuis plus de 10 minutes est repris", async () => {
   const vieux = new Date(Date.now() - 11 * 60 * 1000);
   utimesSync(`${journal}.verrou`, vieux, vieux);
   const fetchFaux = async () => ({ ok: true, json: async () => ({ cache: "t" }) });
-  const bilan = await envoyer([vente("a")], { journal, site: SITE, adresse: "https://s/api/send", fetch: fetchFaux });
+  const bilan = await envoyer([vente("a")], { journal, fetch: fetchFaux });
   assert.equal(bilan.envoyees, 1);
 });
 
@@ -131,7 +116,7 @@ test("chaque envoi porte un délai maximal", async () => {
     signal = init.signal;
     return { ok: true, json: async () => ({ cache: "t" }) };
   };
-  await envoyer([vente("a")], { journal, site: SITE, adresse: "https://s/api/send", fetch: fetchFaux });
+  await envoyer([vente("a")], { journal, fetch: fetchFaux });
   assert.ok(signal instanceof AbortSignal);
 });
 

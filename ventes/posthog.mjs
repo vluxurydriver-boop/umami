@@ -6,6 +6,7 @@ export const ADRESSE_POSTHOG = "https://eu.i.posthog.com/i/v0/e/";
 const CLE_PUBLIQUE = "phc_kEGRN5MCicrfSdhwtzNu54oznRGC3wycigdT5j2ZuAu9";
 // Un seul « visiteur » technique, sans fiche personne : les ventes ne sont pas des visites.
 const EMETTEUR = "releves-ventes";
+// Plus court que la durée au-delà de laquelle un verrou d'envoi passe pour abandonné (envoi.mjs).
 const DELAI_ENVOI_MS = 30 * 1000;
 
 /** Identifiant stable tiré de l'id de la vente : un renvoi porte le même, PostHog peut le dédoublonner. */

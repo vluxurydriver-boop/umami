@@ -4,8 +4,12 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { nombre, lireTableau, ventesAmazon, envoyerAmazon } from "./amazon.mjs";
-import { charge } from "./envoi.mjs";
+import { chargePosthog } from "./posthog.mjs";
 
+const donnees = (vente) => {
+  const { chemin, vente_id, $process_person_profile, ...reste } = chargePosthog(vente).properties;
+  return reste;
+};
 const ENTETE = ["Date", "Clics", "Articles commandés", "Taux de conversion des produits", "Montant Total commandé", "Articles expédiés nets", "Articles retournés", "Total des recettes", "Total des revenus", "Bonus"];
 const ligne = (date, clics, commandes, expedies, gains) => [date, clics, commandes, "0,00%", "€0,00", expedies, "0", "€0,00", gains, "€0,00"];
 
@@ -41,33 +45,31 @@ test("le total du jour porte les gains en revenu, le détail par code n'en porte
   assert.equal(code.id, "amazon:2026-11-20:gtainside01-21");
   assert.equal(code.nom, "amazon-code");
   assert.equal(code.montant, null);
-  assert.deepEqual(charge(code, "s").payload.data, { code: "gtainside01-21", clics: 5, commandes: 1, expedies: 1, gains: 0.45 });
+  assert.deepEqual(donnees(code), { code: "gtainside01-21", clics: 5, commandes: 1, expedies: 1, gains: 0.45 });
 });
 
 test("un jour au gain masqué part sans revenu, avec ses autres chiffres", () => {
   const releve = { date: "2026-11-26", tout: { entete: ENTETE, lignes: [ligne("2026-11-20", "5", "1", "-", "-")] }, codes: {} };
   const ventes = ventesAmazon(releve);
   assert.deepEqual(ventes.map((v) => v.id), ["amazon:2026-11-20:tous:partiel@5/1//"]);
-  assert.deepEqual(charge(ventes[0], "s").payload.data, { code: "tous", clics: 5, commandes: 1 });
+  assert.deepEqual(donnees(ventes[0]), { code: "tous", clics: 5, commandes: 1 });
 });
 
 test("un retour part tel quel, même un jour sans clic ni commande", () => {
   const releve = { date: "2026-11-26", tout: { entete: ENTETE, lignes: [ligne("2026-11-20", "0", "0", "-1", "-€0,45")] }, codes: {} };
   const [jour] = ventesAmazon(releve);
   assert.equal(jour.id, "amazon:2026-11-20:tous");
-  assert.deepEqual(charge(jour, "s").payload.data, { code: "tous", clics: 0, commandes: 0, expedies: -1, revenue: -0.45, currency: "EUR" });
+  assert.deepEqual(donnees(jour), { code: "tous", clics: 0, commandes: 0, expedies: -1, revenue: -0.45, currency: "EUR" });
 });
 
-// Faux Umami et faux PostHog : gardent ce que chacun reçoit. `etat.panne` fait refuser PostHog.
+// Faux PostHog : garde ce qu'il reçoit. `etat.panne` le fait refuser.
 function fauxEnvois() {
   const journal = join(mkdtempSync(join(tmpdir(), "amazon-")), "envoyes-amazon.json");
-  const recus = { umami: [], posthog: [] };
+  const recus = [];
   const etat = { panne: false };
-  const fetch = async (adresse, { body }) => {
-    const envoi = JSON.parse(body);
-    if (!adresse.includes("posthog")) recus.umami.push(envoi.payload.data);
-    else if (etat.panne) return { ok: false, status: 503, text: async () => "panne" };
-    else recus.posthog.push(envoi.properties);
+  const fetch = async (_adresse, { body }) => {
+    if (etat.panne) return { ok: false, status: 503, text: async () => "panne" };
+    recus.push(JSON.parse(body).properties);
     return { ok: true, json: async () => ({}) };
   };
   return { journal, recus, etat, fetch };
@@ -88,7 +90,7 @@ for (const [cas, releves, attendu] of [
   ["gain affiché avant les commandes", [["5", "-", "-", "€0,30"], ["5", "1", "1", "€0,45"]], [5, 1, 1, 0.45]],
   ["masqué après être parti en entier", [["5", "1", "1", "€0,45"], ["5", "1", "1", "-"]], [5, 1, 1, 0.45]],
 ]) {
-  test(`jour Amazon ${cas} : chaque chiffre compte une seule fois, dans Umami comme dans PostHog`, async () => {
+  test(`jour Amazon ${cas} : chaque chiffre compte une seule fois`, async () => {
     const { journal, recus, fetch } = fauxEnvois();
     for (const chiffres of releves) {
       await envoyerAmazon(releveDuJour(...chiffres), journal, { fetch });
@@ -96,21 +98,18 @@ for (const [cas, releves, attendu] of [
     }
     // Comme la page de suivi : la somme des envois du jour.
     const total = (envois, nom) => Math.round(envois.reduce((s, e) => s + (e[nom] ?? 0), 0) * 100) / 100;
-    for (const envois of Object.values(recus)) {
-      assert.deepEqual(["clics", "commandes", "expedies", "revenue"].map((nom) => total(envois, nom)), attendu);
-    }
+    assert.deepEqual(["clics", "commandes", "expedies", "revenue"].map((nom) => total(recus, nom)), attendu);
   });
 }
 
-test("PostHog en panne au 1er relevé : il reçoit ensuite le jour entier, Umami seulement l'écart", async () => {
+test("PostHog en panne au 1er relevé : il reçoit ensuite le jour entier", async () => {
   const { journal, recus, etat, fetch } = fauxEnvois();
   const chiffres = (envois) => envois.map((e) => [e.clics, e.commandes, e.expedies, e.revenue]);
   etat.panne = true;
   await assert.rejects(envoyerAmazon(releveDuJour("5", "1", "-", "-"), journal, { fetch }), /PostHog a refusé/);
   etat.panne = false;
   await envoyerAmazon(releveDuJour("5", "1", "1", "€0,45"), journal, { fetch });
-  assert.deepEqual(chiffres(recus.umami), [[5, 1, undefined, undefined], [0, 0, 1, 0.45]]);
-  assert.deepEqual(chiffres(recus.posthog), [[5, 1, 1, 0.45]]);
+  assert.deepEqual(chiffres(recus), [[5, 1, 1, 0.45]]);
 });
 
 test("un identifiant incomplet retouché à la main, un champ en moins, ne bloque pas le jour", () => {

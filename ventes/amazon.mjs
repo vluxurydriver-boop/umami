@@ -1,4 +1,4 @@
-// Transforme un relevé Amazon Partenaires (tableaux lus sur la page Gains) en ventes pour Umami.
+// Transforme un relevé Amazon Partenaires (tableaux lus sur la page Gains) en ventes pour PostHog.
 // Usage : node ventes/amazon.mjs <releve-amazon.json>
 //
 // releve-amazon.json (écrit chaque matin par ventes/amazon_lecteur.mjs, ou à la main avec le skill releve-amazon) :
@@ -11,7 +11,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { lanceDirectement } from "./lance_directement.mjs";
-import { dossierDonnees, envoyerPartout } from "./envoi.mjs";
+import { dossierDonnees, envoyerNouveautes } from "./envoi.mjs";
 
 const DELAI_JOURS = 2;
 const COLONNES = { date: "Date", clics: "Clics", commandes: "Articles commandés", expedies: "Articles expédiés nets", gains: "Total des revenus" };
@@ -94,11 +94,11 @@ export function ventesAmazon(releve, dejaEnvoyes = []) {
   return [...jours, ...codes];
 }
 
-/** Envoie un relevé à Umami et à PostHog : ce qui part dépend de ce que chacun a déjà reçu. */
+/** Envoie un relevé à PostHog : ce qui part dépend de ce qu'il a déjà reçu. */
 export const envoyerAmazon = (releve, journal, options) =>
-  envoyerPartout((dejaEnvoyes) => ventesAmazon(releve, dejaEnvoyes), journal, options);
+  envoyerNouveautes((dejaEnvoyes) => ventesAmazon(releve, dejaEnvoyes), journal, options);
 
 if (lanceDirectement(import.meta.url)) {
   const releve = JSON.parse(readFileSync(process.argv[2], "utf8"));
-  await envoyerAmazon(releve, join(dossierDonnees, "envoyes-amazon.json"));
+  await envoyerAmazon(releve, join(dossierDonnees, "envoyes-amazon-posthog.json"));
 }
