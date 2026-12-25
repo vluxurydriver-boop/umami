@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { etatPageGains, optionsChrome, pageDeConnexion, verifierTableau } from "./amazon_lecteur.mjs";
+import { attendreTableau, etatPageGains, optionsChrome, pageDeConnexion, verifierTableau } from "./amazon_lecteur.mjs";
 
 const ENTETE = ["Date", "Clics", "Articles commandés", "Total des revenus"];
 
@@ -55,6 +55,55 @@ test("page Gains : l'adresse seule ne prouve pas la session, la connexion l'empo
   assert.equal(etatPageGains({ adresse: gains, tableauVisible: true }), "tableau");
   assert.equal(etatPageGains({ adresse: connexion, tableauVisible: false }), "connexion");
   assert.equal(etatPageGains({ adresse: connexion, tableauVisible: true }), "connexion");
+});
+
+/** Fausse page Gains : le tableau n'apparaît qu'une fois l'onglet « Gains » ouvert, sauf s'il est déjà là. */
+function faussePage({ tableau = false, clicsRates = 0, clicsSansEffet = 0, toursDeConnexion = 0 } = {}) {
+  const page = {
+    clics: 0,
+    url: () => (toursDeConnexion-- > 0 ? "https://www.amazon.fr/ap/signin" : "https://partenaires.amazon.fr/p/reporting/earnings"),
+    waitForTimeout: async () => {},
+    locator: (selecteur) => {
+      if (selecteur !== "#ac-report-commission") return { first: () => ({ isVisible: async () => tableau }) };
+      return {
+        isVisible: async () => true,
+        click: async () => {
+          page.clics += 1;
+          if (page.clics <= clicsRates) throw new Error("clic raté");
+          if (page.clics > clicsSansEffet) tableau = true;
+        },
+      };
+    },
+  };
+  return page;
+}
+
+test("page ouverte sur « Total » : l'onglet « Gains » est ouvert une fois, même après un clic raté", async () => {
+  const total = faussePage();
+  await attendreTableau(total, 1000);
+  assert.equal(total.clics, 1);
+  const rate = faussePage({ clicsRates: 1 });
+  await attendreTableau(rate, 1000);
+  assert.equal(rate.clics, 2);
+});
+
+test("un clic trop tôt, sans effet, est refait", async () => {
+  const lente = faussePage({ clicsSansEffet: 1 });
+  await attendreTableau(lente, 1000, { relanceMs: 0 });
+  assert.equal(lente.clics, 2);
+});
+
+test("page de connexion : le relevé s'arrête, le mode --connexion attend puis ouvre l'onglet", async () => {
+  await assert.rejects(attendreTableau(faussePage({ toursDeConnexion: 3 }), 1000), /déconnecté/);
+  const connexion = faussePage({ toursDeConnexion: 3 });
+  await attendreTableau(connexion, 1000, { connexionPermise: true });
+  assert.equal(connexion.clics, 1);
+});
+
+test("page déjà sur « Gains » : aucun clic", async () => {
+  const gains = faussePage({ tableau: true });
+  await attendreTableau(gains, 1000);
+  assert.equal(gains.clics, 0);
 });
 
 test("Chrome : jamais sans fenêtre, jamais d'identité maquillée", () => {

@@ -68,18 +68,30 @@ export function etatPageGains({ adresse, tableauVisible }) {
 
 const ATTENTE_CONNEXION_MS = 10 * 60_000;
 const ATTENTE_PAGE_MS = 60_000;
+const RELANCE_ONGLET_MS = 15_000;
 const DECONNECTE = "Amazon déconnecté (relancer : node ventes/amazon_lecteur.mjs --connexion)";
 
 const enteteTableau = (page) => page.locator("table th", { hasText: "Clics" }).first();
+/** Onglet « Gains » du rapport : depuis le 23/12/2026, Amazon ouvre la page sur « Total », qui n'a pas de tableau par jour. */
+const ongletGains = (page) => page.locator("#ac-report-commission");
 
-/** Attend le tableau Gains ; s'arrête dès qu'Amazon demande la connexion, sans attendre la fin du délai. */
-async function attendreTableau(page, delaiMs = ATTENTE_PAGE_MS) {
+/**
+ * Attend le tableau Gains, en ouvrant son onglet si Amazon en montre un autre ; s'arrête dès qu'Amazon demande la
+ * connexion, sans attendre la fin du délai, sauf avec `connexionPermise` (Valentin est en train de se connecter).
+ */
+export async function attendreTableau(page, delaiMs = ATTENTE_PAGE_MS, { connexionPermise = false, relanceMs = RELANCE_ONGLET_MS } = {}) {
   const limite = Date.now() + delaiMs;
+  let prochainClic = 0;
   for (;;) {
     const tableauVisible = await enteteTableau(page).isVisible().catch(() => false);
     const etat = etatPageGains({ adresse: page.url(), tableauVisible });
     if (etat === "tableau") return;
-    if (etat === "connexion") throw new Error(DECONNECTE);
+    if (etat === "connexion" && !connexionPermise) throw new Error(DECONNECTE);
+    // Un clic trop tôt reste sans effet : on le refait, mais espacé, car chaque clic relance le chargement du tableau.
+    if (etat === "attente" && Date.now() >= prochainClic && (await ongletGains(page).isVisible().catch(() => false))) {
+      const clique = await ongletGains(page).click({ timeout: 5000 }).then(() => true, () => false);
+      if (clique) prochainClic = Date.now() + relanceMs;
+    }
     if (Date.now() >= limite) throw new Error(`tableau Gains absent après ${delaiMs / 1000} s (adresse : ${page.url().split("?")[0]})`);
     await page.waitForTimeout(500);
   }
@@ -101,7 +113,7 @@ async function connexion(dossier) {
     await page.goto(PAGE_GAINS);
     console.log("Connecte-toi dans la fenêtre (cocher « Rester connecté ») ; elle se fermera seule sur le tableau Gains.");
     // Le tableau lui-même, pas l'adresse : la fenêtre se fermait avant que Valentin ait pu se connecter.
-    await enteteTableau(page).waitFor({ timeout: ATTENTE_CONNEXION_MS });
+    await attendreTableau(page, ATTENTE_CONNEXION_MS, { connexionPermise: true });
     console.log(`connecté ; cookies durables : ${(await cookiesDurables(navigateur)).join(", ")}`);
     if (dossier) await capturer(page, dossier);
   } finally {
